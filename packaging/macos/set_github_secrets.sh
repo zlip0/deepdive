@@ -3,16 +3,13 @@
 #
 #   packaging/macos/set_github_secrets.sh [--public] OWNER/REPO path/to/DeveloperID.p12 path/to/AuthKey_KEYID.p8 ISSUER_ID
 #
-# --public: allow a public repository (the release repo once the weights are public). GitHub never shows
+# --public: allow a public repository. GitHub never shows
 # secrets and does not pass them to workflows started from forks; the workflow runs on tags and by hand only.
-# There the Hugging Face token is optional (public weights need none; the clean-install check then downloads
-# as any user would).
 #
 # Before: export the "Developer ID Application" certificate WITH its private key from Keychain Access
 # (login keychain > My Certificates > right-click > Export, .p12, choose a password). This script asks for
 # that password (typed, not shown). Needs the GitHub CLI signed in: `brew install gh && gh auth login`.
-# The Hugging Face token comes from $HF_TOKEN, else ~/.cache/huggingface/token (a read-only token is enough).
-# Sets MACOS_CERT_P12, MACOS_CERT_PASSWORD, NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER, HF_TOKEN.
+# Sets MACOS_CERT_P12, MACOS_CERT_PASSWORD, NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER.
 set -euo pipefail
 PUBLIC=0
 if [[ "${1:-}" == "--public" ]]; then PUBLIC=1; shift; fi
@@ -31,16 +28,13 @@ if [[ "$PUBLIC" != 1 ]]; then
 fi
 
 read -r -s -p "Password you chose when exporting the .p12: " PW; echo
-HF="${HF_TOKEN:-$(cat ~/.cache/huggingface/token 2>/dev/null || true)}"
-if [[ -z "$HF" && "$PUBLIC" != 1 ]]; then echo "no Hugging Face token: set HF_TOKEN or run hf auth login" >&2; exit 1; fi
 
 base64 -i "$P12" | gh secret set MACOS_CERT_P12 -R "$REPO"
 printf %s "$PW" | gh secret set MACOS_CERT_PASSWORD -R "$REPO"
 gh secret set NOTARY_KEY -R "$REPO" < "$P8"
 printf %s "$KEY_ID" | gh secret set NOTARY_KEY_ID -R "$REPO"
 printf %s "$ISSUER" | gh secret set NOTARY_ISSUER -R "$REPO"
-if [[ -n "$HF" && "$PUBLIC" != 1 ]]; then printf %s "$HF" | gh secret set HF_TOKEN -R "$REPO"; fi
-unset PW HF
+unset PW
 echo "Done. Secrets in $REPO:"
 gh secret list -R "$REPO"
 echo "You can delete the exported .p12 now (the certificate stays in your keychain)."

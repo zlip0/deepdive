@@ -1,10 +1,3 @@
-"""The online hand-off agent (docs/handoff.md): requests that need reasoning, in online mode only.
-
-  fastcu.agent.client    availability (package + credentials, no network), the SDK client (lazy import)
-  fastcu.agent.loop      the computer-use loop and fastcu's own gates
-  fastcu.agent.handoff   local / online, the switch, the session hook
-
-Importing this package does not import the Anthropic SDK.
-"""
-from .handoff import LOCAL_NOTE, Handoff  # noqa: F401
-from .loop import Agent, Outcome  # noqa: F401
+"""The reasoning model: DeepSeek V4.1 Flash of 14 December, the ultrafast version, through Vercel."""
+from .client import ModelError  # noqa: F401
+from .handoff import Handoff  # noqa: F401

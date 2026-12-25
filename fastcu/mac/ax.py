@@ -1,50 +1,24 @@
-"""The macOS-only layer: reads the accessibility (AX) tree through pyobjc.
-
-Everything here returns plain Python values. Nothing in this module clicks, types,
-presses keys or posts events; the only things it can change are which app is in
-front (`MacReader.activate`, for --app / --tour) and, when asked for explicitly,
-an app's accessibility switch (`MacReader.set_app_flag`).
-
-pyobjc conventions used here (pyobjc-framework-ApplicationServices):
+"""Reads the Mac's accessibility (AX) tree through pyobjc, brings an app to the front, and presses a menu command.
 
     err, value  = AXUIElementCopyAttributeValue(element, "AXTitle", None)
     err, values = AXUIElementCopyMultipleAttributeValues(element, names, 0, None)
-    err, pid    = AXUIElementGetPid(element, None)
-    err         = AXUIElementSetMessagingTimeout(element, seconds)
-    err         = AXUIElementSetAttributeValue(element, name, value)
 
-err is 0 on success. Common failures: -25204 cannot complete (app busy or not
-answering), -25205 attribute unsupported, -25211 API disabled (no Accessibility
-permission), -25212 no value.
-
-NOT TESTED ON LINUX: this file cannot be exercised without macOS. The pure parts
-it relies on (value parsing, walking, conversion) are tested separately.
+err is 0 on success. Common failures: -25204 cannot complete (app busy or not answering), -25205 attribute unsupported,
+-25211 API disabled (no Accessibility permission), -25212 no value.
 """
 from __future__ import annotations
 
 import os
+import plistlib
+import re
 import subprocess
 import sys
 import time
-from collections import Counter
 
-from . import tree as T
-from .walk import Limits, walk_menu, walk_window
-
-AX_ERRORS = {
-    -25200: "failure", -25201: "illegal argument", -25202: "invalid element",
-    -25203: "invalid observer", -25204: "cannot complete", -25205: "attribute unsupported",
-    -25206: "action unsupported", -25207: "notification unsupported", -25208: "not implemented",
-    -25209: "notification already registered", -25210: "notification not registered",
-    -25211: "API disabled", -25212: "no value", -25213: "parameterized attribute unsupported",
-    -25214: "not enough precision",
-}
 # With these the element itself is unusable: asking attribute by attribute would only
 # repeat the same failure (and, for a hung app, the same timeout) many times over.
 _ELEMENT_DEAD = {-25202, -25204, -25211}
-
-
-PANEL_SUBROLES = {"AXFloatingWindow", "AXSystemFloatingWindow"}
+_FIELD = re.compile(r"(?<![A-Za-z0-9])([xywh]):\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)")
 
 
 class MacUnavailable(RuntimeError):
@@ -64,12 +38,12 @@ def _frameworks():
         import Foundation
     except ImportError as e:
         raise MacUnavailable("pyobjc is not installed in this Python environment "
-                             f"({e}); run: pip install -r requirements-mac.txt") from e
+                             f"({e}); run: pip install -r requirements.txt") from e
     for name in ("AXIsProcessTrusted", "AXUIElementCreateApplication", "AXUIElementCreateSystemWide",
                  "AXUIElementCopyAttributeValue"):
         if not hasattr(AS, name):
             raise MacUnavailable(f"this pyobjc has no {name}; upgrade with: "
-                                 "pip install -U -r requirements-mac.txt")
+                                 "pip install -U -r requirements.txt")
     return AS, AppKit, Foundation
 
 
@@ -97,9 +71,28 @@ def _describe(v) -> str:
     return s
 
 
+def parse_axvalue(text: str) -> list[float] | None:
+    """Numbers out of an AXValue description.
+
+    "<AXValue 0x6000> {value = x:10.000000 y:38.000000 w:1200.000000 h:800.000000
+    type = kAXValueCGRectType}" -> [10.0, 38.0, 1200.0, 800.0]. A point gives
+    [x, y], a size [w, h]; an error value or anything else gives None.
+    """
+    if not isinstance(text, str) or "kAXValueAXErrorType" in text:
+        return None
+    got = {k: float(v) for k, v in _FIELD.findall(text)}
+    if all(k in got for k in "xywh"):
+        return [got["x"], got["y"], got["w"], got["h"]]
+    if "x" in got and "y" in got:
+        return [got["x"], got["y"]]
+    if "w" in got and "h" in got:
+        return [got["w"], got["h"]]
+    return None
+
+
 def _axvalue_numbers(v):
     """Numbers of an AXValue: from its description, else through AXValueGetValue if wrapped."""
-    got = T.parse_axvalue(_describe(v))
+    got = parse_axvalue(_describe(v))
     if got is not None:
         return got
     try:
@@ -119,7 +112,7 @@ def _axvalue_numbers(v):
         return None
 
 
-def plain(v, max_text: int = T.MAX_TEXT):
+def plain(v):
     """A pyobjc value as plain Python.
 
     str / bool / number stay; arrays become lists; NSURL becomes its string; an
@@ -131,8 +124,7 @@ def plain(v, max_text: int = T.MAX_TEXT):
     if v is None:
         return None
     if isinstance(v, str):
-        s = str(v)
-        return s if len(s) <= max_text else s[:max_text]
+        return str(v)
     if isinstance(v, bool):
         return v
     if isinstance(v, int):
@@ -140,7 +132,7 @@ def plain(v, max_text: int = T.MAX_TEXT):
     if isinstance(v, float):
         return float(v)
     if isinstance(v, (list, tuple)):
-        return [plain(x, max_text) for x in v]
+        return [plain(x) for x in v]
     name = type(v).__name__
     try:
         if "AXUIElement" in name:
@@ -150,11 +142,11 @@ def plain(v, max_text: int = T.MAX_TEXT):
         if "AXValue" in name:
             return _axvalue_numbers(v)
         if hasattr(v, "objectAtIndex_") and hasattr(v, "count"):
-            return [plain(x, max_text) for x in v]
+            return [plain(x) for x in v]
         if hasattr(v, "absoluteString"):
             return str(v.absoluteString() or "")
         if "AttributedString" in name and hasattr(v, "string"):
-            return str(v.string())[:max_text]
+            return str(v.string())
         if hasattr(v, "boolValue") and hasattr(v, "doubleValue"):       # an unbridged NSNumber
             d = float(v.doubleValue())
             return int(d) if d.is_integer() else d
@@ -165,6 +157,17 @@ def plain(v, max_text: int = T.MAX_TEXT):
     return v
 
 
+OWN_ATTRS = frozenset(("AXRole", "AXTitle"))
+
+
+class OwnApp:
+    """This process's own application element. Its windows are never read: they hold web views, and WebKit ends the whole
+    app when one is read outside the main thread, where the session runs."""
+
+    def __init__(self, el):
+        self.el = el
+
+
 class AXBackend:
     """Thin, failure-tolerant wrapper over the AX C functions."""
 
@@ -173,9 +176,6 @@ class AXBackend:
         self.message_timeout = float(message_timeout)
         self.batch = batch and hasattr(self.AS, "AXUIElementCopyMultipleAttributeValues")
         self.batch_failures = 0
-        self.errors: Counter = Counter()
-        self.calls = 0
-        self.last_error: int | str | None = None
         self.systemwide = self.AS.AXUIElementCreateSystemWide()
         # On the system-wide element the timeout applies to every AX call of this process.
         self.set_timeout(self.systemwide, self.message_timeout)
@@ -199,7 +199,7 @@ class AXBackend:
     def app_element(self, pid: int):
         el = self.AS.AXUIElementCreateApplication(int(pid))
         self.set_timeout(el, self.message_timeout)
-        return el
+        return OwnApp(el) if int(pid) == os.getpid() else el
 
     def set_timeout(self, el, seconds: float) -> None:
         try:
@@ -207,22 +207,25 @@ class AXBackend:
         except Exception:
             pass
 
-    def _note(self, err) -> None:
-        self.last_error = err
-        self.errors[str(err)] += 1
+    def at(self, pid: int, x: float, y: float):
+        """The app's element at this point of the screen, or None. Never of this process (OwnApp)."""
+        app = self.app_element(pid)
+        if isinstance(app, OwnApp):
+            return None
+        err, el = _pair(self.AS.AXUIElementCopyElementAtPosition(app, float(x), float(y), None))
+        return el if err == 0 else None
 
     def attr_raw(self, el, name: str):
         """One attribute as pyobjc returns it, None on any failure."""
-        self.calls += 1
+        if isinstance(el, OwnApp):
+            if name not in OWN_ATTRS:
+                return None
+            el = el.el
         try:
             err, value = _pair(self.AS.AXUIElementCopyAttributeValue(el, name, None))
-        except Exception as e:
-            self._note("exception:" + type(e).__name__)
+        except Exception:
             return None
-        if err != 0:
-            self._note(int(err))
-            return None
-        return value
+        return value if err == 0 else None
 
     def attr(self, el, name: str):
         return plain(self.attr_raw(el, name))
@@ -230,20 +233,19 @@ class AXBackend:
     def attrs(self, el, names) -> dict:
         """Several attributes in one round trip, falling back to one call each."""
         names = list(names)
+        if isinstance(el, OwnApp):
+            return {n: self.attr(el, n) for n in names}
         if self.batch and self.batch_failures < 3:
-            self.calls += 1
             try:
                 err, values = _pair(self.AS.AXUIElementCopyMultipleAttributeValues(
                     el, names, 0, None))
-            except Exception as e:
+            except Exception:
                 self.batch_failures += 1
-                self._note("batch-exception:" + type(e).__name__)
             else:
                 if err == 0 and values is not None and len(values) == len(names):
                     self.batch_failures = 0
                     return {n: plain(v) for n, v in zip(names, values)}
                 if err != 0:
-                    self._note(int(err))
                     if int(err) in _ELEMENT_DEAD:
                         return {}
                 else:
@@ -251,29 +253,29 @@ class AXBackend:
         return {n: self.attr(el, n) for n in names}
 
     def set_attr(self, el, name: str, value) -> int | str:
+        if isinstance(el, OwnApp):
+            return -25205
         try:
             err = self.AS.AXUIElementSetAttributeValue(el, name, value)
             return int(_pair(err)[0])
         except Exception as e:
             return "exception:" + type(e).__name__
 
+    def press(self, el) -> int | str:
+        """Choose this menu command, or press this button: the error, 0 when it was taken."""
+        try:
+            return int(_pair(self.AS.AXUIElementPerformAction(el, "AXPress"))[0])
+        except Exception as e:
+            return "exception:" + type(e).__name__
+
     def pid_of(self, el) -> int | None:
+        if isinstance(el, OwnApp):
+            return os.getpid()
         try:
             err, pid = _pair(self.AS.AXUIElementGetPid(el, None))
             return int(pid) if err == 0 and pid else None
         except Exception:
             return None
-
-    def error_summary(self) -> dict:
-        """{"-25212 no value": 310, ...}"""
-        out = {}
-        for k, n in self.errors.items():
-            try:
-                label = f"{k} {AX_ERRORS[int(k)]}"
-            except (ValueError, KeyError):
-                label = str(k)
-            out[label] = n
-        return out
 
 
 def app_matches(info: dict | None, wanted: str) -> bool:
@@ -291,7 +293,7 @@ def app_matches(info: dict | None, wanted: str) -> bool:
 
 
 class MacReader:
-    """What capture.py needs from the Mac, as plain dicts and neutral trees."""
+    """The running apps and the one in front, as plain dicts."""
 
     def __init__(self, message_timeout: float = 1.0, batch: bool = True):
         self.ax = AXBackend(message_timeout=message_timeout, batch=batch)
@@ -388,7 +390,7 @@ class MacReader:
             except Exception:
                 pid = None
         if pid and int(pid) == os.getpid():
-            # fastcu's own HUD panel has the keyboard (the interface's text field or confirmation card: a
+            # fastcu's own HUD panel has the keyboard (a confirmation card: a
             # non-activating panel). The person's app is still the one in front: it keeps the menu bar.
             try:
                 self.pump(0.05)
@@ -398,8 +400,7 @@ class MacReader:
             except Exception:
                 pass
         if pid and int(pid) == os.getpid() and not self._own_window_shown():
-            # the Dock app came forward with no window of its own (another app was hidden or quit; owner,
-            # 12-18: after "close notes" every command was read on OpenDive's own menus): the app whose window
+            # the Dock app came forward with no window of its own (another app was hidden or quit): the app whose window
             # is frontmost on screen is the one the person sees. With Settings open, OpenDive itself is it.
             other = self._top_window_pid()
             if other:
@@ -411,15 +412,25 @@ class MacReader:
         rec["via"] = via
         return rec
 
+    def _never_in_front(self, app: str) -> bool:
+        """The app says so itself (LSUIElement: no Dock icon, no menu bar of its own)."""
+        try:
+            path = app if app.endswith(".app") else self.AppKit.NSWorkspace.sharedWorkspace().fullPathForApplication_(app)
+            with open(os.path.join(path, "Contents", "Info.plist"), "rb") as f:
+                return str(plistlib.load(f).get("LSUIElement", "")).lower() in ("1", "true", "yes")
+        except Exception:                          # noqa: BLE001 - not found or not readable: wait for it as for any app
+            return False
+
     def activate(self, name: str, launch: bool = True, timeout: float = 15.0,
                  settle: float = 1.0) -> dict:
-        """Bring an app to the front with `open -a`; returns its record once it is frontmost."""
+        """Bring an app to the front with `open -a`; returns its record once it is frontmost. One that never comes to the
+        front (Mission Control, the screen saver) is only opened: {"name", "no_front": True}."""
         # Only regular (Dock) apps can come to the front. Helpers can share the app's name:
         # Messages runs "Messages Assistant Extension.appex" under the name "Messages", and
         # `open -a` on that path fails.
         running = [r for r in self.running_apps() if r.get("regular") and app_matches(r, name)]
         if not running and not launch:
-            raise ActivationError(f"{name} is not running (and --no-launch was given)")
+            raise ActivationError(f"{name} is not running")
         target = (running[0].get("path") if running else "") or name
         try:
             r = subprocess.run(["/usr/bin/open", "-a", target], capture_output=True, text=True,
@@ -428,6 +439,10 @@ class MacReader:
             raise ActivationError(f"could not run `open -a {name}`: {e}") from e
         if r.returncode != 0:
             raise ActivationError((r.stderr or "").strip() or f"`open -a {name}` failed")
+        if not running and self._never_in_front(target):
+            if settle > 0:
+                self.pump(settle)
+            return {"name": name, "no_front": True}
         deadline = time.monotonic() + timeout
         nudged = False
         while time.monotonic() < deadline:
@@ -448,73 +463,3 @@ class MacReader:
                             pass
             self.pump(0.15)
         raise ActivationError(f"{name} did not come to the front within {timeout:.0f} s")
-
-    # -- trees
-    # Set by fastcu.live: the walks also keep each node's element handle (tree.HANDLE).
-    keep_handles = False
-
-    def menu_tree(self, pid: int, limits: Limits | None = None):
-        """(neutral menu-bar tree or None, stats)."""
-        app = self.ax.app_element(pid)
-        bar = self.ax.attr_raw(app, "AXMenuBar")
-        if bar is None:
-            return None, {"nodes": 0, "error": self._last_error_text(), "ms": 0.0}
-        return walk_menu(self.ax, bar, limits, keep_handles=self.keep_handles)
-
-    def window(self, pid: int, limits: Limits | None = None):
-        """({"title", "tree", "focused"}, stats) for the app's focused window."""
-        app = self.ax.app_element(pid)
-        info: dict = {"title": "", "tree": None, "focused": None}
-        fel = self.ax.attr_raw(app, "AXFocusedUIElement")
-        if fel is not None:
-            raw = self.ax.attrs(fel, [a for a, _ in T.ELEMENT_ATTRS])
-            node = {}
-            for attr, key in T.ELEMENT_ATTRS:
-                v = T.scalar(raw.get(attr))
-                if v is not None and v != "":
-                    node[key] = v
-            info["focused"] = node or None
-        win = self.ax.attr_raw(app, "AXFocusedWindow")
-        if win is None:
-            win = self.ax.attr_raw(app, "AXMainWindow")
-        if win is None:
-            wins = self.ax.attr_raw(app, "AXWindows")
-            try:
-                win = wins[0] if wins is not None and len(wins) else None
-            except Exception:
-                win = None
-        if win is None:
-            return info, {"nodes": 0, "error": "no window: " + self._last_error_text(), "ms": 0.0}
-        info["title"] = T.clean(self.ax.attr(win, "AXTitle") or "")
-        info["tree"], stats = walk_window(self.ax, win, limits, keep_handles=self.keep_handles)
-        # The app's floating panels (Colors, Fonts, an inspector) are windows of their own: read them too, as
-        # children of the window's tree (pilot 12-16: "the Colors panel is open, but no color controls are listed").
-        from . import walk as W
-        if W.GOAL_READ and info["tree"] is not None:
-            try:
-                wins = list(self.ax.attr_raw(app, "AXWindows") or [])
-            except Exception:
-                wins = []
-            for w in wins[:8]:
-                if w == win or self.ax.attr(w, "AXSubrole") not in PANEL_SUBROLES:
-                    continue
-                tree, st = walk_window(self.ax, w, limits, keep_handles=self.keep_handles)
-                if tree is not None:
-                    info["tree"].setdefault("children", []).append(tree)
-                    stats["nodes"] = stats.get("nodes", 0) + st.get("nodes", 0)
-        return info, stats
-
-    def _last_error_text(self) -> str:
-        e = self.ax.last_error
-        try:
-            return f"{e} {AX_ERRORS[int(e)]}"
-        except (TypeError, ValueError, KeyError):
-            return str(e)
-
-    # -- opt-in accessibility switches (Electron: AXManualAccessibility, Chrome: AXEnhancedUserInterface)
-    def get_app_flag(self, pid: int, name: str):
-        return self.ax.attr(self.ax.app_element(pid), name)
-
-    def set_app_flag(self, pid: int, name: str, value: bool):
-        """Returns the error code (0 = accepted)."""
-        return self.ax.set_attr(self.ax.app_element(pid), name, bool(value))

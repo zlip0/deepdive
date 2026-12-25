@@ -1,78 +1,69 @@
 <h1 align="center">OpenDive</h1>
 
-<p align="center"><b>Talk to your Mac. It acts while you're still talking.</b><br>
-Open source, fully local voice control for macOS.</p>
+<p align="center"><b>Talk to your Mac, and it does it.</b><br>
+Open source voice control for macOS.</p>
 
-<p align="center"><img src="assets/demo.gif" width="720" alt="Saying 'open spotify and play kind of blue': Spotify opens at the word 'spotify' and Kind of Blue starts playing"></p>
+Hold **Control-Option**, say what you want and let go. OpenDive looks at the screen, does it, and says what it needs to
+say in a bubble above the capsule. It deletes, sends, buys and
+replaces text without asking first.
+Say "undo that" and the text is as it was before your last request: OpenDive keeps it in memory until you stop it, and
+sends or saves it nowhere.
 
-You say what you want and OpenDive does it on your screen. It doesn't wait for you to finish the
-sentence: in *"open Spotify and play Kind of Blue"*, Spotify is already opening when you say
-"Spotify". Speech and actions run on your Mac, on two small models we trained for this:
-**Earlybird** (speech) and **Kinglet** (computer use).
-
-## Things to say
-
-| Say | What happens |
-|---|---|
-| *open spotify and play kind of blue* | Spotify opens, finds the album and plays it |
-| *turn the volume down* · *mute* | done, no window needed |
-| *open my browser and go to gmail* | your default browser, straight to Gmail |
-| *write a draft to Sam and type running five minutes late* | a Gmail draft to Sam, never sent without you |
-| *open notes and type this is a new note* | the text appears as you say it |
-| *open the downloads folder and switch to list view* | Finder, in list view |
-| *remember that Sam's email is sam@example.com* | saved on your Mac for next time (addresses are easiest typed: ⌃⌥T) |
-
-Anything final, like sending, deleting or running a command in Terminal, asks you first.
+Rather type? **Control-Option-T** is text mode: the capsule becomes a text box and the microphone stays off. Return sends, and
+you can write more while it works. It remembers everything you asked until you click **Stop**; Escape twice only ends what it is doing.
 
 ## How it works
 
 ```
-your voice ──► Earlybird ──► Kinglet ──► your Mac
-              words as you     what to do,    clicks, keys and app actions
-              speak them       and when       through macOS Accessibility
+your voice ──► Scribe ──► DeepSeek ─────────────► your Mac
+              words       looks at the screen,     clicks, keys, typing
+                          up to four steps at a time
 ```
 
-- **[Earlybird](https://huggingface.co/sahilmahendrakar/Earlybird-29M)** is a 29M-parameter
-  streaming speech recognizer that writes each word as it's being said
-  ([paper](https://arxiv.org/abs/2611.14421)).
-- **[Kinglet](https://huggingface.co/sahilmahendrakar/Kinglet-2B)** reads the screen and picks the action. It is two post-trained models: a 23M model
-  that decides *when* there is enough to act on, and a 2B model that decides *which* action.
-  On 356 commands over screens it never trained on, it got 87% right end to end.
+| Job | Model | What it is sent |
+|---|---|---|
+| Hearing | Scribe v3 Live (ElevenLabs) | the audio while you are speaking |
+| Looking, deciding, talking back | DeepSeek V4.1 Flash Ultrafast (through Vercel, which has Fireworks run it) | a picture of the display and the one before its last steps, the names of the commands in the menus of the app in front, the steps so far, and all that was heard or typed since listening or text mode began, also talk that wasn't meant for it, with what it did and said (also the text it typed); forgotten when listening stops or you click Stop |
 
-Nothing leaves your Mac. For open-ended tasks you can turn on a hand-off to a stronger online
-model; it is off by default.
+- It looks again after its steps, unless it is certain that they were all it took and the screen changed.
+- A click that misses goes to the button right beside it when there is only one. Outside the window in front, it looks again first.
+- It chooses a command from the app's own menus by name when one does what you want, else a shortcut it is sure of, else it clicks.
+  Menus that list what is yours (recent files, history, bookmarks, windows) are never read; they are told by their English names.
+
+Both are in the cloud. Nothing else is sent: no lists of apps, page text or window titles (what is on the screen is in the picture). There is no fallback: when a
+model can't be used, OpenDive says so and does nothing.
 
 ## Get started
 
-**[Download OpenDive](https://github.com/sahilmahendrakar/opendive/releases/latest)** (also at
-[tryopendive.com](https://tryopendive.com)). It needs an Apple Silicon Mac with macOS 14 or later;
-16 GB of memory is recommended (it uses about 6 GB).
-
-Or run it from source, with Python 3.11 or newer:
+It needs macOS 14 or later on Apple Silicon, and Python 3.11 or newer:
 
 ```bash
-git clone https://github.com/sahilmahendrakar/opendive && cd opendive
 uv venv --python 3.12 && uv pip install -r requirements.txt
 .venv/bin/python -m opendive
 ```
 
-To build **OpenDive.app** yourself (its own Python inside, signed and notarized for release),
-run `packaging/macos/build.sh`; see [packaging/macos](packaging/macos/README.md).
-
-Earlybird, Kinglet and the base models (about 4 GB) download on first start. macOS will ask for **Microphone**,
-**Accessibility** and **Screen Recording** access.
+macOS asks for **Microphone**, **Accessibility** and **Screen Recording**. Then add your API keys in **Settings › Accounts**; they
+are kept in your Keychain.
 
 | Key | |
 |---|---|
 | hold **⌃⌥** | talk while held |
 | **⌃⌥ Space** | listen on / off |
-| **⌃⌥ T** | type a command instead |
+| **⌃⌥ T** | text mode, or back into its box |
 | **Esc Esc** | stop |
 
-## Status
+To build **OpenDive.app** (its own Python inside), run `packaging/macos/build.sh`; see
+[packaging/macos](packaging/macos/README.md).
 
-A research preview, tested on an M4 Pro with macOS 26. Works best with Spotify, Finder, Notes,
-Calendar, System Settings and the browser. How it was built: [OpenDive](https://sahilmahendrakar.com/writings/opendive).
+## The code
+
+| | |
+|---|---|
+| `fastcu/live/` | hearing (`scribe`, `voice`, `speech`), looking (`picture`), deciding (`sight`), acting (`hands`, `macos`), your own text (`texts`), the loop (`session`) |
+| `fastcu/agent/` | DeepSeek, through Vercel |
+| `fastcu/ui/` | the capsule, the bubble, the confirmation card, the ring, Settings |
+| `fastcu/mac/` | the focused field, the windows, the menu commands and the installed apps |
+| `opendive/` | the app: start, permissions |
 
 ## License
 

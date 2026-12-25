@@ -1,8 +1,7 @@
-"""The interface: a small capsule while listening (HUD) and a target ring, driven by engine events (docs/ui.md).
+"""The interface: the capsule, the bubble, the card and the ring, driven by engine events.
 
-    fastcu.ui.events   the wire format (events and commands, versioned)
-    fastcu.ui.engine   session records -> events; commands -> session input; the engine thread
-    fastcu.ui.labels   human labels ("Opened Spotify") and short failure reasons
-    fastcu.ui.mac      the macOS shell (PyObjC; imported only on the Mac, by `python -m fastcu.live --ui`)
-    fastcu/ui/hud/     the page: HTML + CSS + JS, no build step, no network
+    events.py    the wire format            engine.py   the session on its thread; what happens -> events
+    labels.py    how actions are worded     mac.py      the Mac shell (windows, keys, menu)
+    prefs.py     behind the Settings window; mac_settings.py is the window, settings/ its page
+    hud/         the page of the capsule, the bubble, the card and the ring
 """

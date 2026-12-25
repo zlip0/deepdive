@@ -1,12 +1,10 @@
-"""fastcu/ui/mac.py without a Mac: the pure logic of the shell (shortcut, Carbon hot key against a fake Carbon,
-Escape twice, own input with the marker and with the posted-events record, key focus of the panel, the page
-queue, coordinates for several displays, the material mask, command normalisation, the transparency switch)
-and the honest stop (fastcu/ui/engine.py StopGate: nothing is done after a stop, typing stops between batches,
-a 2B answer that comes back after the stop is not acted on)."""
+"""fastcu/ui/mac.py without a screen: the shortcuts (Carbon is a fake), Escape twice, own input, key focus, the page queue,
+coordinates for several displays, the panel, hold to talk; and the stop that takes effect at once (fastcu/ui/engine.py)."""
 import json
+import os
 import queue
+import re
 import sys
-import threading
 import time
 
 import pytest
@@ -16,7 +14,8 @@ import fastcu.ui.mac as M
 from fastcu.live import hands as H
 from fastcu.live.macos import SYNTHETIC_MARK, MacOps, PostedEvents
 from fastcu.ui import events as E
-from fastcu.ui.engine import STOPPED_PREFIX, GatedHands, GatedOps, Stopped, StopGate
+from fastcu.ui.engine import GatedHands, GatedOps, Stopped, StopGate
+from fastcu.ui.labels import STOPPED
 
 
 # ---------------------------------------------------------------- the shortcut
@@ -33,7 +32,7 @@ def test_shortcut_parsing_and_carbon_modifiers():
     assert M.shortcut_command("idle", False) == "listen"
     assert M.shortcut_command("stopped", False) == "listen"
     assert M.shortcut_command("idle", True) == "stop"
-    assert M.shortcut_command("typing", False) == "stop"
+    assert M.shortcut_command("acting", False) == "stop"
     g = M.ShortcutGate(0.3)
     assert g.accept(10.0) and not g.accept(10.1) and g.accept(10.5)
     # the shortcut as the menu shows it next to its item (display only)
@@ -196,25 +195,22 @@ def test_mac_ops_record_what_they_post(monkeypatch):
     ops._quartz = lambda: Q
     monkeypatch.setattr(MO.time, "sleep", lambda s: None)
     ops.type_text("a" * 25)
-    ops.backspace(2)
     ops.key("cmd-v")
     ops.click(10, 20)
     kinds = [(r["kind"], r["code"], r["flags"], r["chars"], r["loc"]) for r in posted.items]
-    assert kinds == [("key", 0, 0, "a" * 20, None), ("key", 0, 0, "aaaaa", None), ("key", 51, 0, None, None),
-                     ("key", 51, 0, None, None), ("key", 9, M.FLAG_CMD, None, None), ("mouse", None, 0, None, (10.0, 20.0))]
+    assert kinds == [("key", 0, 0, "a" * 20, None), ("key", 0, 0, "aaaaa", None),
+                     ("key", 9, M.FLAG_CMD, None, None), ("mouse", None, 0, None, (10.0, 20.0))]
     assert all(ev["mark"] == SYNTHETIC_MARK for _, ev in sent)
     # each down was recorded before it was posted
     downs = [(n, ev) for n, ev in sent if ev.get("down") or ev.get("mouse") == 1]
-    assert [n for n, _ in downs] == [1, 2, 3, 4, 5, 6]
+    assert [n for n, _ in downs] == [1, 2, 3, 4]
 
 
 def test_takes_control():
-    assert M.takes_control("typing", ours=False, panel_is_key=False)
     assert M.takes_control("acting", ours=False, panel_is_key=False)
-    assert not M.takes_control("typing", ours=True, panel_is_key=False)
-    assert not M.takes_control("typing", ours=False, panel_is_key=True)
-    assert not M.takes_control("thinking", ours=False, panel_is_key=False)
-    assert not M.takes_control("listening", ours=False, panel_is_key=False)
+    assert not M.takes_control("acting", ours=True, panel_is_key=False)
+    assert not M.takes_control("acting", ours=False, panel_is_key=True)
+    assert not any(M.takes_control(st, ours=False, panel_is_key=False) for st in E.STATES if st != "acting")
 
 
 class FakeNSEvent:
@@ -261,36 +257,25 @@ def test_observe_an_nsevent():
 
 # ---------------------------------------------------------------- key focus of the panel
 
-def test_key_focus_policy():
+def test_the_panel_has_the_keyboard_only_while_a_card_is_up():
     f = M.KeyFocus()
-    assert not f.wants_key()                                # idle: never key
-    assert f.on_event({"type": "state", "state": "listening"}) is None and not f.wants_key()
-    assert f.on_event({"type": "confirm", "asked": False}) is None and not f.wants_key()   # Show me
-    assert f.on_event({"type": "confirm", "asked": True}) == "make_key" and f.wants_key()
-    assert f.on_event({"type": "confirm_result", "answer": "no"}) == "relinquish" and not f.wants_key()
-    # the card closes because of a stop
-    f.on_event({"type": "confirm", "asked": True})
-    assert f.on_event({"type": "state", "state": "stopped"}) == "relinquish"
-    # the text field: key while it has the focus; the card's end does not take it away
-    assert f.on_focus(True) is None and f.wants_key()
-    f.on_event({"type": "confirm", "asked": True})
-    assert f.on_event({"type": "confirm_result", "answer": "yes"}) is None and f.wants_key()
-    assert f.on_focus(False) == "relinquish"
-    # a click into the panel (a button): key during the click only, then given back
-    f.mouse_down()
+    ask = {"type": "confirm"}
+    assert not f.wants_key() and f.on_event({"type": "state", "state": "listening"}) is None
+    assert f.on_event({"type": "reply", "kind": "question", "text": "To whom?"}) is None and not f.wants_key()   # a bubble: never
+    for over in ({"type": "confirm_result", "answer": "no"}, {"type": "state", "state": "stopped"}, {"type": "hello"},
+                 {"type": "command", "phase": "end"}):
+        assert f.on_event(ask) == "make_key" and f.wants_key()
+        assert f.on_event(over) == "relinquish" and not f.wants_key()
+    f.mouse_down()                                          # a click into it: during the click only
     assert f.wants_key()
     f.mouse_up()
     assert f.check() == "relinquish"
-    f.mouse_down()
-    f.on_focus(True)
-    f.mouse_up()
-    assert f.check() is None                                # the click focused the field: keep it
-    f.resigned()                                            # the person clicked another app
-    assert not f.wants_key()
-    # before fastcu posts keys: always given back, card or field
-    f.on_focus(True)
-    f.on_event({"type": "confirm", "asked": True})
-    assert f.leave() == "relinquish" and not f.wants_key()
+    f.on_event(ask)
+    f.mouse_down(), f.mouse_up()
+    assert f.check() is None                                # the card is still there
+    assert f.leave() == "relinquish" and not f.wants_key()  # before OpenDive presses keys: always given back
+    f.mouse_down(), f.mouse_up()
+    assert f.check() == "relinquish"
 
 
 # ---------------------------------------------------------------- the pages
@@ -318,13 +303,13 @@ def test_js_for_events():
 
 
 def test_boot_script_and_commands_from_the_page():
-    s = M.boot_script("ctrl-opt-space", opaque=True)
-    assert json.loads(s[s.index("{}, ") + 4:-2]) == {"shortcut": "⌃⌥Space", "opaque": True}
+    s = M.boot_script(opaque=True)
+    assert json.loads(s[s.index("{}, ") + 4:-2]) == {"opaque": True}
     # WebKit hands JS numbers over as doubles and booleans possibly as 0 / 1
     c = M.normalize_command({"v": 1.0, "cmd": "confirm", "id": 3.0, "answer": "yes"})
     assert c == {"v": 1, "cmd": "confirm", "id": 3, "answer": "yes"} and type(c["id"]) is int
     E.validate_command(c)
-    for raw in ({"v": 1, "cmd": "listen", "on": 1}, {"v": 1, "cmd": "focus", "on": 0.0}):
+    for raw in ({"v": 1, "cmd": "listen", "on": 1}, {"v": 1, "cmd": "listen", "on": 0.0}):
         c = M.normalize_command(raw)
         assert isinstance(c["on"], bool)
         E.validate_command(c)
@@ -380,8 +365,8 @@ def test_appkit_and_accessibility_coordinates():
     assert M.appkit_to_ax(ABOVE, 900) == (0, -1080, 1920, 1080)
     assert M.appkit_to_ax(LEFT, 900) == (-1280, 0, 1280, 800)
     r = (100.0, 50.0, 30.0, 20.0)
-    assert M.ax_to_appkit(r, 900) == (100.0, 830.0, 30.0, 20.0)
-    assert M.appkit_to_ax(M.ax_to_appkit(r, 900), 900) == r
+    assert M.appkit_to_ax(r, 900) == (100.0, 830.0, 30.0, 20.0)
+    assert M.appkit_to_ax(M.appkit_to_ax(r, 900), 900) == r
 
 
 def test_the_ring_goes_to_the_display_of_the_target():
@@ -394,34 +379,41 @@ def test_the_ring_goes_to_the_display_of_the_target():
 
 
 def test_panel_placement_and_material_mask():
-    # HUD v3: a 460 x 52 pt capsule in a panel just big enough for it (12 pt each side, 2 above and below)
-    assert (M.PANEL_W, M.PANEL_H) == (484, 56)
+    # a 460 x 52 pt capsule in a panel just big enough for it and its shadow (12 pt each side, 14 above and below)
+    assert (M.PANEL_W, M.PANEL_H) == (484, 52 + 2 * M.PAGE_BOTTOM_PAD)
     assert M.panel_origin((0, 25, 1440, 850), M.PANEL_W) == (478, 25 + M.BOTTOM)
-    assert M.panel_height(52) == 56 and M.panel_height(10) == 56 and M.panel_height(150) == 154
-    # the capsule only: centred, 2 pt above the web view's bottom edge
-    assert M.mask_rects(460, 52, [[0, 0, 460, 52, 26]], M.PANEL_W) == [(12.0, 2.0, 460.0, 52.0, 26.0)]
+    assert M.panel_height(52) == 80 and M.panel_height(10) == 80 and M.panel_height(150) == 178
+    # the capsule only: centred, 14 pt above the web view's bottom edge
+    assert M.mask_rects(460, 52, [[0, 0, 460, 52, 26]], M.PANEL_W) == [(12.0, 14.0, 460.0, 52.0, 26.0)]
     # card above the capsule: the card's rectangle is measured from the top, the mask from the bottom
     rects = M.mask_rects(460, 172, [[0, 120, 460, 52, 26], [0, 0, 460, 110, 24]], M.PANEL_W)
-    assert rects == [(12.0, 2.0, 460.0, 52.0, 26.0), (12.0, 64.0, 460.0, 110.0, 24.0)]
+    assert rects == [(12.0, 14.0, 460.0, 52.0, 26.0), (12.0, 76.0, 460.0, 110.0, 24.0)]
     # hidden (not listening): no shapes at all
     assert M.mask_rects(340, 40, [], M.PANEL_W) == []
+
+
+def test_each_shape_draws_its_own_shadow_and_the_window_none():
+    """A window's shadow is kept as it was when macOS last made it: behind the bubble, which moves, it stayed as a second outline."""
+    src = open(M.__file__, encoding="utf-8").read()
+    build = src[src.index("panel = C[\"Panel\"]"):src.index("panel.setContentView_(content)")]
+    assert "panel.setHasShadow_(False)" in build
+    css = open(os.path.join(M.HUD_DIR, "hud.css"), encoding="utf-8").read()
+    lifts = re.findall(r"--lift: 0 (\d+)px (\d+)px rgba", css)
+    assert len(lifts) == 2 and css.count("var(--lift)") == 1                       # light and dark; one rule for all shapes
+    side = (M.PANEL_W - 460) / 2
+    assert all(int(y) + int(blur) <= M.PAGE_BOTTOM_PAD and int(blur) <= side for y, blur in lifts)     # never cut off by the window
+    assert f"#fastcu-hud {{ padding: 0 0 {M.PAGE_BOTTOM_PAD:.0f}px; }}" in css
+    assert M.BOTTOM + M.PAGE_BOTTOM_PAD == 30                                      # the capsule's place on the screen
 
 
 def test_which_events_put_the_panel_on_screen():
     assert not M.wants_panel({"type": "hello", "mode": "act"})
     assert not M.wants_panel({"type": "state", "state": "idle"})          # not listening: nothing on screen
-    for st in ("listening", "thinking", "acting", "typing", "confirming", "handed_off", "stopped"):
+    for st in ("listening", "thinking", "acting", "confirming", "stopped"):
         assert M.wants_panel({"type": "state", "state": st})
-    assert M.wants_panel({"type": "confirm", "asked": True}) and not M.wants_panel({"type": "confirm", "asked": False})
+    assert M.wants_panel({"type": "confirm"}) and M.wants_panel({"type": "reply", "text": "It is due on 3 March."})
+    assert not M.wants_panel({"type": "reply", "text": ""})
     assert not M.wants_panel({"type": "word", "text": "open"}) and not M.wants_panel({"type": "level", "level": 0.4})
-
-
-def test_mac_module_imports_on_linux_and_classes_are_built_lazily():
-    assert M._CLASSES == {}                                 # nothing Objective-C at import time
-    if sys.platform == "darwin":
-        return                                              # PyObjC is installed: building them is the Mac run's job
-    with pytest.raises(ImportError):
-        M.objc_classes()                                    # no PyObjC here: it is only needed on the Mac
 
 
 # ---------------------------------------------------------------- stop is honest
@@ -435,32 +427,28 @@ class FakeOps:
         if self.close_after and len(self.log) >= self.close_after:
             self.gate.close("esc esc")
 
-    def backspace(self, n):
-        self.log.append(("del", n))
-
     def key(self, combo):
         self.log.append(("key", combo))
+
+    def click(self, x, y):
+        self.log.append(("click", x, y))
 
     def front(self):
         return {"name": "Finder"}
 
 
-def test_typing_stops_before_the_next_batch():
+def test_typing_stops_before_the_next_piece():
     gate = StopGate()
     inner = FakeOps(gate, close_after=2)
     ops = GatedOps(inner, gate)
     with pytest.raises(Stopped):
-        ops.type_text("x" * 95)                             # five batches of at most 20
+        ops.type_text("x" * 95)                             # five pieces of at most 20
     assert inner.log == [("type", "x" * 20), ("type", "x" * 20)]
-    with pytest.raises(Stopped):
-        ops.backspace(3)
     with pytest.raises(Stopped):
         ops.key("return")
     assert ops.front() == {"name": "Finder"}                # reading is never blocked
     gate.open()
     inner.close_after = None
-    ops.backspace(23)
-    assert inner.log[-3:] == [("del", 10), ("del", 10), ("del", 3)]
     leave = []
     ops.before_keys = lambda: leave.append(1)               # the shell gives the keyboard back first
     ops.type_text("abc")
@@ -468,107 +456,23 @@ def test_typing_stops_before_the_next_batch():
     assert leave == [1, 1]
 
 
-def test_gated_hands_do_nothing_after_a_stop():
-    gate = StopGate()
+def test_every_way_to_act_is_behind_the_gate():
+    """What MacOps can do to the Mac is either gated or only reads."""
+    does = {n for n in vars(MacOps) if not n.startswith("_")}
+    reads = {"front", "attr", "attrs", "focused_element", "app_element", "thing_at", "is_browser", "commands", "selection", "wait"}
+    assert does - reads == set(GatedOps.ACTING) | {"type_text"}
 
-    class Hands:
-        ops = FakeOps()
 
-        def execute(self, plan, dry_run=True):
-            raise AssertionError("must not run after a stop")
-
-        def live_update(self, lt, text, dry_run=True):
-            raise AssertionError("must not run after a stop")
-    gh = GatedHands(Hands(), gate)
+def test_nothing_is_done_after_a_stop():
+    gate, ops = StopGate(), FakeOps()
+    gh = GatedHands(H.Hands(ops), gate)
     assert isinstance(gh.ops, GatedOps)
+    plan = gh.click({"name": "Finder"}, (0, 0, 10, 10), "the icon")
     gate.close("you took over")
-    plan = H.Plan("app:Spotify", "app", "open Spotify", "Spotify")
     r = gh.execute(plan, dry_run=False)
-    assert r.status == H.FAILED and r.reason == STOPPED_PREFIX + "you took over"
-    lt = H.LiveText("route:type", "type", H.LIVE_FORMS[next(iter(H.LIVE_FORMS))], H.TYPE, "Finder: search", "Finder")
-    assert gh.live_update(lt, "hello", dry_run=False).reason.startswith(STOPPED_PREFIX)
-
-
-from test_live_session import NF, Model, world  # noqa: E402,F401
-
-
-class SlowBig(Model):
-    """The 2B, busy on its first call until released."""
-
-    def __init__(self, table):
-        super().__init__(table)
-        self.entered, self.release = threading.Event(), threading.Event()
-
-    def score(self, context, pending, shortlist=None):
-        if not self.release.is_set():
-            self.entered.set()
-            assert self.release.wait(10)
-        return super().score(context, pending, shortlist)
-
-
-def _act_engine(world, small, big):
-    from fastcu.live import trace as TR
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    from fastcu.live.screen import Capturer
-    from fastcu.live.session import Session
-    from fastcu.mac import ax
-    from fastcu.ui.engine import Engine, ObservedBig, Translator
-    seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model(small), ObservedBig(big, tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=False, settle_s=0, observer=tr)
-    eng = Engine(sess, tr)
-    eng.start()
-    return eng, seen
-
-
-def test_stop_while_a_2b_call_is_in_flight_drops_its_answer(world):
-    """Act mode: the 2B is busy when the person stops; its answer comes back afterwards and is NOT acted on;
-    the HUD says "stopped" at once; the next command acts again."""
-    from test_ui import _until
-    small = {"new folder": {NF: 9.0}}
-    big = SlowBig({"new folder": {NF: 0.9, "@not_yet": 0.01}, "new": {NF: 0.9, "@not_yet": 0.01}})
-    eng, seen = _act_engine(world, small, big)
-    assert isinstance(eng.session.hands, GatedHands) and eng.ops is eng.session.hands.ops
-    for w in ("new", "folder"):
-        eng.command(E.command("word", text=w))
-    eng.command(E.command("end"))
-    assert big.entered.wait(10), "the 2B was never asked"
-    eng.command(E.command("stop"))
-    st = _until(seen, lambda e: e["type"] == "state" and e["state"] == "stopped", timeout=2)
-    assert st and big.release.is_set() is False            # shown while the 2B is still busy
-    big.release.set()
-    got = _until(seen, lambda e: e["type"] == "command" and e["phase"] == "end" and e.get("stopped"))
-    assert world.performed == []                           # the late answer did nothing
-    res = [e for e in got if e["type"] == "result"]
-    assert [(e["status"], e["label"], e["why"]) for e in res] == \
-        [("failed", "Stopped, not done: Choose File › New Folder", "you stopped it")]
-    assert res[0]["reason"] == STOPPED_PREFIX + "stop"
-    assert "action" in [e["type"] for e in got]            # decided after "stopped" was shown, not done
-    assert not eng.gate.closed                             # the session dropped the command: open again
-    for w in ("new", "folder"):
-        eng.command(E.command("word", text=w))
-    eng.command(E.command("end"))
-    _until(seen, lambda e: e["type"] == "result" and e["status"] == "done")
-    assert world.performed
-    eng.close()
-
-
-def test_a_question_asked_after_a_stop_is_a_no():
-    """A confirmation asked after the stop (before the session saw it) is a no without waiting."""
-    from fastcu.ui.engine import Engine, Translator
-
-    class S:
-        dry_run, asynchronous, ask = False, False, None
-        hands = type("Hd", (), {"ops": FakeOps()})()
-    eng = Engine(S(), Translator(lambda e: None), gate=True)
-    eng.answers.put(True)                                  # a stale yes from an earlier card
-    eng.gate.close("esc esc")
-    t = time.monotonic()
-    assert eng._ask("empty the trash?") is False and time.monotonic() - t < 0.5
-    assert eng.answers.empty()
+    assert r.status == H.FAILED and r.reason == STOPPED + "you took over" and ops.log == []
+    gate.open()
+    assert gh.execute(plan, dry_run=False).ok and ops.log == [("click", 5, 5)]
 
 
 # ---------------------------------------------------------------- the shell's glue, against fake AppKit objects
@@ -601,10 +505,7 @@ class FakeView:
         self.js = []
 
     def evaluateJavaScript_completionHandler_(self, js, done):
-        if js == M.TYPE_INPUT_JS:                         # the shell asks the page for its text field
-            self.js.append("typeInput")
-        else:
-            self.js.append(json.loads(js[js.index("})(") + 3:-2]))
+        self.js.append(json.loads(js[js.index("})(") + 3:-2]))
 
 
 class FakePanel:
@@ -657,18 +558,23 @@ class FakeRing:
 
 
 class FakeTr:
-    state, listening, mode = "idle", False, "act"
+    state, listening, texting, mode = "idle", False, False, "act"
 
 
 class FakeEngine:
     def __init__(self):
-        self.tr, self.cmds, self.stops = FakeTr(), [], []
+        self.tr, self.cmds, self.stops, self.texts, self.gate = FakeTr(), [], [], 0, StopGate()
 
     def command(self, c):
         self.cmds.append(c)
 
-    def stop(self, why):
+    def stop(self, why, end=True):
         self.stops.append(why)
+        self.tr.texting = self.tr.texting and not end
+
+    def text(self):
+        self.texts += 1
+        self.tr.texting = True
 
 
 def _shell():
@@ -687,14 +593,13 @@ def _ev(t, **f):
     return E.event(t, 0, **f)
 
 
-ACTION = dict(id=1, candidate="el:back", kind="element", tier="change", label="Press Back", past="Pressed Back",
-              would="Would press Back", app="Finder", rect=[100.0, -1000.0, 50.0, 20.0], words=[0], trigger=0,
-              own=False, end_signal=None, who="2b", mode="show")
+ACTION = dict(id=1, kind="click", label="Click: Back", rect=[100.0, -1000.0, 50.0, 20.0], mode="show")
+HELLO = dict(mode="act", voice=True)
 
 
 def test_shell_drain_holds_events_until_each_page_loaded_and_places_the_ring():
     sh, eng, out = _shell()
-    out.put(_ev("hello", mode="show", engine="fastcu", source="live"))
+    out.put(_ev("hello", **HELLO))
     out.put(_ev("action", **ACTION))
     sh.drain()
     assert sh.views["hud"].js == [] and sh.views["ring"].js == []      # not loaded yet: nothing evaluated
@@ -714,35 +619,36 @@ def test_shell_notices_come_back_after_every_hello():
     sh, eng, out = _shell()
     sh.notice("ui:shortcut", "could not be registered")
     sh.drain()
-    out.put(_ev("hello", mode="show", engine="fastcu", source="live"))
+    out.put(_ev("hello", **HELLO))
     sh.drain()
     sh.page_loaded(sh.views["hud"])
     assert [e["type"] for e in sh.views["hud"].js[0]] == ["hello", "error"]
 
 
-def test_shell_key_focus_for_the_card_and_the_field():
+def test_shell_key_focus_for_the_card():
     sh, eng, out = _shell()
-    out.put(_ev("confirm", id=1, action=None, what="Empty the Trash", text=None, reason="x", asked=True))
+    out.put(_ev("confirm", id=1, what="Empty the Trash?", reason="x"))
     sh.drain()
     assert sh.visible and sh.panel.key and sh.panel.calls == ["orderFront", "makeKey", "firstResponder"]
     out.put(_ev("confirm_result", id=1, answer="no"))
     sh.drain()
     assert not sh.panel.key and sh.panel.calls[-2:] == ["orderOut", "orderFront"]
-    # the text field: the page says it has the focus; numbers / booleans as WebKit hands them over
-    sh.on_command({"v": 1.0, "cmd": "focus", "on": 1})
-    assert sh.focus.field and eng.cmds == []
-    sh.panel.key = True
-    sh.on_command({"v": 1, "cmd": "focus", "on": False})
-    assert not sh.panel.key
     sh.on_command({"v": 1, "cmd": "confirm", "id": 2.0, "answer": "yes"})
     assert eng.cmds == [{"v": 1, "cmd": "confirm", "id": 2, "answer": "yes"}]
     sh.on_command({"v": 1, "cmd": "launch"})                          # dropped, not passed on
     assert len(eng.cmds) == 1
-    # before fastcu posts keys: the keyboard leaves the panel even with the field focused
-    sh.focus.on_focus(True)
-    sh.panel.key = True
-    sh.leave_panel()
+    out.put(_ev("confirm", id=2, what="Empty the Trash?", reason="x"))
+    sh.drain()
+    assert sh.panel.key
+    sh.leave_panel()                                                  # before OpenDive presses a key
     assert not sh.panel.key and not sh.focus.wants_key() and sh._left.is_set()
+
+
+def test_a_reply_shows_the_panel_without_taking_the_keyboard():
+    sh, eng, out = _shell()
+    out.put(_ev("reply", kind="answer", text="It is due on 3 March.", sub=""))
+    sh.drain()
+    assert sh.visible and not sh.panel.key and sh.panel.calls == ["orderFront"]
 
 
 def test_shell_keys_shortcut_esc_esc_and_your_input():
@@ -752,7 +658,7 @@ def test_shell_keys_shortcut_esc_esc_and_your_input():
     assert eng.cmds == [E.command("listen", on=True)]
     sh.on_key(K(49, " ", M.FLAG_CTRL | M.FLAG_OPT), local=False)    # the same press seen twice: once
     assert len(eng.cmds) == 1
-    eng.tr.state = "typing"
+    eng.tr.state = "acting"
     sh.own.posted.record("key", 0, 0, "hello wor")
     sh.on_key(K(0, "hello wor"), local=False)                       # fastcu's own chunk, marker lost
     assert eng.stops == []
@@ -797,7 +703,7 @@ class FakeClick(FakeNSEvent):
 def test_the_panel_is_on_screen_only_while_there_is_something_to_show():
     sh, eng, out = _shell()
     assert not sh.visible and sh.panel.calls == []                    # not listening: nothing on screen
-    out.put(_ev("hello", mode="act", engine="fastcu", source="live", voice=True))
+    out.put(_ev("hello", **HELLO))
     out.put(_ev("state", state="idle", prev=None))
     sh.drain()
     assert not sh.visible and sh.panel.calls == []
@@ -834,67 +740,115 @@ def test_the_panel_fades_with_the_capsule_and_leaves_no_shadow_behind():
     assert sh.visible and sh.panel.alpha == 1.0 and sh.panel.calls[-1] == "orderFront"
 
 
-def test_type_input_from_the_shortcut_or_the_menu():
-    sh, eng, out = _shell()
-    sh.type_input()                                                   # the menu's Type a Command / the type hot key
-    assert eng.cmds == [E.command("listen", on=True)] and sh.visible and sh.focus.field
-    assert sh.panel.key and sh.panel.calls == ["orderFront", "makeKey", "firstResponder"]
-    assert sh.views["hud"].js == ["typeInput"]
-    eng.tr.listening = True
-    sh.type_input()
-    assert len(eng.cmds) == 1                                         # already listening: only the field
-    # a run without a microphone: the start shortcut opens the text field (there is nothing to listen with)
-    sh2, eng2, out2 = _shell()
-    eng2.voice = None
-    sh2.on_shortcut("hot key")
-    assert sh2.views["hud"].js == ["typeInput"] and eng2.cmds == [E.command("listen", on=True)] and eng2.stops == []
-    eng2.tr.state = "acting"                                          # while something runs it still stops
-    sh2.shortcut_gate = M.ShortcutGate(0.0)
-    sh2.on_shortcut("hot key")
-    assert eng2.stops == ["shortcut"]
-    # an optional second shortcut is parsed up front; a bad one is refused like the first
-    assert M.Shell(FakeEngine(), queue.Queue(), type_shortcut="ctrl-opt-t").type_key == (17, M.FLAG_CTRL | M.FLAG_OPT)
-    assert M.Shell(FakeEngine(), queue.Queue()).type_key is None
-    with pytest.raises(ValueError):
-        M.Shell(FakeEngine(), queue.Queue(), type_shortcut="t")
-
-
-def test_menu_online_handoff_item_follows_the_mode_and_drain_refreshes_it():
+def test_the_menu_says_what_a_click_does():
     class Item:
-        def __init__(self):
-            self.state, self.title = None, None
-
-        def setState_(self, s):
-            self.state = s
-
         def setTitle_(self, t):
             self.title = t
-    eng, out = FakeEngine(), queue.Queue()
-    sh = M.Shell(eng, out)
-    sh.m_listen, sh.m_show, sh.m_act, sh.m_handoff = Item(), Item(), Item(), Item()
-    eng.tr.listening, eng.tr.mode = False, "act"        # the interface's default: Act
-    eng.tr.handoff_status = None
-    M.Shell.update_menu(sh)
-    assert sh.m_handoff.state == 0                      # no controller: unchecked (local)
-    assert (sh.m_listen.title, sh.m_act.state, sh.m_show.state) == ("Start Listening", 1, 0)
-    eng.tr.listening, eng.tr.mode = True, "show"
-    M.Shell.update_menu(sh)
-    assert (sh.m_listen.title, sh.m_act.state, sh.m_show.state) == ("Stop Listening", 0, 1)
-    eng.tr.handoff_status = {"mode": "online", "available": True, "label": "m", "why": ""}
-    M.Shell.update_menu(sh)
-    assert sh.m_handoff.state == 1
-    sh3 = M.Shell(eng, out)                             # the real menu has no Act / Show me / hand-off items
-    sh3.m_listen = Item()
-    M.Shell.update_menu(sh3)
-    assert sh3.m_listen.title == "Stop Listening"
-    src = open(M.__file__).read()
-    assert '"Show me (dry run)"' not in src and '"Online hand-off"' not in src and '("Act", "setAct:"' not in src
-    sh2, eng2, out2 = _shell()
-    calls = []
-    sh2.update_menu = lambda: calls.append(1)
-    out2.put(_ev("handoff_mode", mode="local", available=False, label="m", why="ANTHROPIC_API_KEY is not set"))
-    sh2.drain()
-    assert calls == [1]
+    sh = M.Shell(FakeEngine(), queue.Queue())
+    sh.AppKit, sh.m_listen, sh.m_text = FakeAppKit, Item(), Item()
+    for on, does in ((False, "Start"), (True, "Stop")):
+        sh.engine.tr.listening = sh.engine.tr.texting = on
+        M.Shell.update_menu(sh)
+        assert (sh.m_listen.title, sh.m_text.title) == (does + " Listening", does + " Text Mode")
+
+
+def _texting(monkeypatch=None):
+    sh, eng, out = _shell()
+    sh.on_text()
+    out.put(_ev("typing", on=True))
+    sh.drain()
+    return sh, eng, out
+
+
+K = lambda code, chars="", flags=0, mark=0: FakeKey(code, chars, flags, mark)   # noqa: E731
+
+
+def test_the_text_box_has_the_keyboard_until_a_request_is_sent_and_again_when_it_is_over():
+    sh, eng, out = _texting()
+    assert eng.texts == 1 and sh.visible and sh.panel.key
+    sh.on_command({"v": 1, "cmd": "say", "text": "open notes"})
+    assert not sh.panel.key and eng.cmds == [E.command("say", text="open notes")]      # the app in front has it while OpenDive looks
+    end = _ev("command", phase="end", utterance="open notes", stopped=False)
+    sh.page_loaded(sh.views["hud"])
+    out.put(end)
+    sh.drain()
+    assert sh.panel.key and [e["type"] for e in sh.views["hud"].js[-1]] == ["command", "typing"]
+    for leaves in (lambda: sh.on_key(K(4, "h"), local=False), lambda: sh.on_click(FakeClick()),
+                   lambda: sh.on_command({"v": 1, "cmd": "leave"})):                       # went on in another app: it keeps the keyboard
+        sh.on_command({"v": 1, "cmd": "say", "text": "x"})
+        leaves()
+        out.put(end)
+        sh.drain()
+        assert not sh.panel.key
+    sh.on_command({"v": 1, "cmd": "say", "text": "x"})
+    out.put(_ev("reply", kind="question", text="To whom?", sub=""))
+    sh.drain()
+    assert sh.panel.key                                                                    # the answer is typed there
+    out.put(_ev("typing", on=False))
+    sh.drain()
+    assert not sh.panel.key and not sh.focus.wants_key()
+
+
+def test_a_click_into_the_box_keeps_the_keyboard_there_and_one_elsewhere_takes_it():
+    sh, eng, out = _texting()
+    sh.leave_panel()
+    sh.focus.mouse_down(), sh.focus.mouse_up()
+    assert sh.focus.check() is None
+    sh.focus.resigned()
+    assert not sh.focus.wants_key()
+
+
+def test_in_text_mode_only_stop_ends_it():
+    sh, eng, out = _texting()
+    sh.leave_panel()
+    eng.tr.state = "acting"
+    sh.on_key(K(4, "h"), local=False)
+    sh.on_key(K(53, "\x1b"), local=False), sh.on_key(K(53, "\x1b"), local=False)
+    assert eng.stops == ["you took over", "you took over", "esc esc"] and eng.tr.texting
+    sh.toggle_text()
+    assert eng.stops[-1] == "stop" and not eng.tr.texting
+
+
+def test_opendives_keys_wait_for_someone_who_is_writing(monkeypatch):
+    sh, eng, out = _texting()
+    sh.panel_key.set()
+    t, slept = [M.time.monotonic()], []
+    monkeypatch.setattr(M.time, "monotonic", lambda: t[0])
+
+    def sleep(s):
+        t[0] += s
+        slept.append(s)
+    monkeypatch.setattr(M.time, "sleep", sleep)
+    sh.handler = type("Handler", (), {"performSelectorOnMainThread_withObject_waitUntilDone_": lambda *a: sh.leave_panel()})()
+    sh.on_key(K(4, "h"), local=True)
+    sh.keys_leave_panel()
+    assert M.WRITING_S <= sum(slept) < M.WRITING_S + 0.3 and not sh.panel.key
+    slept.clear()
+    sh.on_key(K(4, "h"), local=True)
+    eng.gate.close("stop")                                                                  # a stop is not held up
+    sh.keys_leave_panel()
+    assert sum(slept) < 0.1
+
+
+def test_the_text_shortcut_can_be_changed_but_not_to_the_other_one(monkeypatch):
+    class Key:
+        def __init__(self, code, flags, does, hotkey_id=1):
+            self.id, self.closed = hotkey_id, False
+
+        def register(self):
+            return 0
+
+        def close(self):
+            self.closed = True
+    monkeypatch.setattr(M, "CarbonHotKey", Key)
+    sh, eng, out = _shell()
+    sh._shortcut()
+    first = sh.text_hotkey
+    assert (sh.hotkey.id, first.id) == (1, 2)
+    assert "other shortcut" in sh.rebind("ui.text", "ctrl-opt-space") and sh.text_shortcut == "ctrl-opt-t"
+    assert sh.rebind("ui.text", "cmd-shift-k") == "" and sh.text_shortcut == "cmd-shift-k" and first.closed and not sh.hotkey.closed
+    sh.on_key(K(40, "k", M.FLAG_CMD | M.FLAG_SHIFT), local=False)
+    assert eng.texts == 1
 
 
 def test_the_drain_timer_slows_down_at_rest_and_speeds_up_for_events():
@@ -910,7 +864,7 @@ def test_the_drain_timer_slows_down_at_rest_and_speeds_up_for_events():
     sh.last_event_t -= 3
     sh.drain()
     assert ticks == [False]                              # 2 s quiet, nothing on screen: the slow tick
-    out.put(_ev("hello", mode="show", engine="fastcu", source="live"))
+    out.put(_ev("hello", **HELLO))
     sh.drain()
     assert ticks == [False, True]
     sh.last_event_t -= 3
@@ -933,25 +887,15 @@ def test_the_menu_shortcut_pops_the_menu_up_where_the_menu_bar_item_cannot_be_re
     assert hk.register() == 0 and lib.calls[-1][:5] == ("register", 43, 4096 | 2048, 0x66637531, 3)
     lib.event_id = (M.HOTKEY_SIGNATURE, 3)
     assert lib.handler(None, None, None) == 0 and shown == [1]
-    lib.event_id = (M.HOTKEY_SIGNATURE, 2)                 # the type shortcut's press is not the menu's
+    lib.event_id = (M.HOTKEY_SIGNATURE, 2)                 # another one's press is not the menu's
     assert lib.handler(None, None, None) == M.EVENT_NOT_HANDLED and shown == [1]
     hk.close()
-
-
-def test_v4_uses_the_system_frosted_material_and_glass_only_on_request():
-    # HUD v4 "Frosted": NSVisualEffectView popover material by default (the page puts its --veil tone over it);
-    # the v3 Liquid Glass adapted to the backdrop and lost contrast, so it is behind FASTCU_UI_GLASS=1
-    import inspect
-    assert M.MATERIAL_V4 == {"popover": 6, "hud": 13} and M.MATERIAL_POPOVER == 6
-    src = inspect.getsource(M.Shell.build)
-    assert 'os.environ.get("FASTCU_UI_GLASS", "0") == "1"' in src
-    assert 'os.environ.get("FASTCU_UI_MATERIAL", "popover")' in src
 
 
 # ---------------------------------------------------------------- the hold keys (push to talk)
 
 def test_hold_keys_parse_and_the_hold_itself():
-    """Owner, 2026-12-15: "a hotkey that only listens while i hold the button ... like if just do control option"."""
+    """"a hotkey that only listens while i hold the button ... like if just do control option"."""
     CO = M.FLAG_CTRL | M.FLAG_OPT
     assert M.parse_hold("ctrl-opt") == CO == M.parse_hold("Control+Option") and M.hold_label("ctrl-opt") == "⌃⌥"
     for bad in ("ctrl", "ctrl-space", "ctrl-ctrl", ""):
@@ -1016,7 +960,7 @@ def _hold_shell(monkeypatch):
         if c.get("cmd") == "listen":
             eng.tr.listening = c["on"]
     eng.command = cmd
-    sh = M.Shell(eng, out, type_shortcut="ctrl-opt-t", hold="ctrl-opt")
+    sh = M.Shell(eng, out, hold="ctrl-opt")
     sh.AppKit, sh.Quartz = FakeAppKit, FakeQuartz
     sh.views = {"hud": FakeView(), "ring": FakeView()}
     sh.queues = {"hud": M.PageQueue(), "ring": M.PageQueue()}
@@ -1113,8 +1057,22 @@ def test_a_shortcut_with_the_hold_keys_is_not_a_hold(monkeypatch):
     assert M.Shell(FakeEngine(), queue.Queue()).hold is None
 
 
+def test_the_hold_keys_never_open_the_microphone_in_text_mode(monkeypatch):
+    sh, eng, now = _hold_shell(monkeypatch)
+    CO = M.FLAG_CTRL | M.FLAG_OPT
+    sh.on_flags(FakeFlags(CO))                             # Control-Option-T: opened ahead for a hold, closed again
+    sh.on_text()
+    assert eng.primes == ["open", "close"] and eng.texts == 1
+    sh.on_flags(FakeFlags(0))
+    sh.on_flags(FakeFlags(CO))
+    now[0] += 1.0
+    sh.drain()
+    sh.on_flags(FakeFlags(0))
+    assert eng.primes == ["open", "close"] and eng.cmds == [] and eng.listens == []
+
+
 def test_a_hold_takes_over_listening_that_is_already_on(monkeypatch):
-    """Owner's tries, 2026-12-15: lines said while holding Control-Option came out in pieces, cut at every
+    """Lines said while holding Control-Option came out in pieces, cut at every
     pause, because listening had been left on (the shortcut) when the keys went down. The hold now takes the
     listening over: no pause ends the command, the release does, and listening goes off."""
     sh, eng, now = _hold_shell(monkeypatch)
@@ -1169,28 +1127,19 @@ def test_posting_waits_while_the_hold_keys_are_down():
     MO.MODS_HELD.clear()
 
 
-def test_the_window_shadow_is_drawn_again_after_the_text_field_opens_or_closes():
-    # "weird border" (owner, 2026-12-15): the text field changes the capsule's edge without a size change, so no
-    # layout comes; the shell redraws the window shadow a moment after the page reports the focus change
-    import inspect
-    src = inspect.getsource(M.Shell)
-    assert "self.shadow_due = time.monotonic() + SHADOW_AFTER_S" in src
-    assert "_guard(self.panel.invalidateShadow)" in src and M.SHADOW_AFTER_S <= 0.25
-
-
 def test_the_menu_bar_status_dot_and_the_dock_icon():
-    """Owner, 12-18: no dot when not listening, a faint blue dot while listening, solid while acting; a Dock
+    """No dot when not listening, a faint blue dot while listening, solid while acting; a Dock
     icon for the app (not the developer copy)."""
     assert M.status_dot("idle", False) is None and M.status_dot("stopped", False) is None
     assert M.status_dot("idle", True) == "faint" and M.status_dot("listening", True) == "faint"
-    for st in ("thinking", "acting", "typing", "confirming", "handed_off"):
+    for st in ("thinking", "acting", "confirming"):
         assert M.status_dot(st, True) == "solid" and M.status_dot(st, False) == "solid"
     assert M.dock_icon({"OPENDIVE_APP": "1"}) and not M.dock_icon({})
     assert not M.dock_icon({"OPENDIVE_APP": "1", "FASTCU_DOCK": "0"}) and M.dock_icon({"FASTCU_DOCK": "1"})
 
 
 def test_giving_the_keyboard_back_after_a_confirm_holds_screen_updates():
-    """Owner 12-18 ("screen glitches a little when i confirm handoff"): the panel must be ordered out and in
+    """The panel must be ordered out and in
     (a non-activating panel stays key while another app is active); screen updates are held around it."""
     sh, eng, out = _shell()
     sh.visible, sh.panel.key = True, True
@@ -1206,14 +1155,3 @@ def test_giving_the_keyboard_back_after_a_confirm_holds_screen_updates():
     sh.panel.calls.clear()
     sh.reorder_unkey()                               # no longer key: nothing to do
     assert sh.panel.calls == []
-
-
-def test_a_flag_set_on_the_gated_hands_reaches_the_hands_that_act():
-    """Owner's Mac 12-18: goal mode set hands.goal_steps on the app's GatedHands wrapper, so Hands._route never
-    saw it and every goal-only typing fallback was off in the app (the practice Mac has no wrapper)."""
-    inner = H.Hands(FakeOps())
-    gh = GatedHands(inner, StopGate())
-    gh.goal_steps = True
-    assert inner.goal_steps is True and gh.goal_steps is True
-    gh.goal_steps = False
-    assert inner.goal_steps is False

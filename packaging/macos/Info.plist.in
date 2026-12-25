@@ -41,9 +41,9 @@
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>OpenDive hears you while you hold Control-Option. Your audio stays on this Mac.</string>
+	<string>OpenDive hears you while you hold Control-Option. While it listens, the audio goes to ElevenLabs, which turns it into words.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>OpenDive controls the apps you ask it to, like Spotify or your browser, and reads the people you pick from Contacts when you click Import.</string>
+	<string>OpenDive uses this for what you ask of the Mac itself, like switching to dark mode.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Sahil Mahendrakar. MIT License.</string>
 </dict>

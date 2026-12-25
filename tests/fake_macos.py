@@ -1,17 +1,19 @@
-"""A pretend macOS for tests: fake ApplicationServices / AppKit / Foundation modules.
+"""A pretend macOS for tests: fake ApplicationServices / AppKit / Foundation / Quartz modules.
 
-This lets the macOS-only code (fastcu/mac/ax.py, the capture and doctor command lines)
-run on Linux against a simulated accessibility tree. It follows the pyobjc conventions
+This lets the macOS-only code (fastcu/mac/ax.py, fastcu/live/macos.py) run against a simulated accessibility tree. It follows the pyobjc conventions
 as we understand them (out-parameters come back as (err, value) tuples). It proves the
 code is internally consistent; it cannot prove that the real pyobjc behaves this way.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import types
 
-from fastcu.mac import tree as T
+# a node's keys -> its accessibility attributes
+ATTRS = {"role": "AXRole", "subrole": "AXSubrole", "title": "AXTitle", "description": "AXDescription", "value": "AXValue",
+         "enabled": "AXEnabled", "selection": "AXSelectedTextRange"}
 
 NO_VALUE, UNSUPPORTED, API_DISABLED = -25212, -25205, -25211
 
@@ -64,29 +66,23 @@ class NSURL:
         return self.s
 
 
-def rect(f):
-    return AXValueRef(f"x:{f[0]:.6f} y:{f[1]:.6f} w:{f[2]:.6f} h:{f[3]:.6f} type = kAXValueCGRectType")
-
-
-def element(node: dict, pairs, pid: int, frame_attr: bool = True) -> AXUIElementRef:
-    """A neutral fixture node as a fake AX element. A node's "actions" key (tests of
-    fastcu.live) lists its AX actions; the default is ("AXPress",)."""
+def element(node: dict, pid: int) -> AXUIElementRef:
+    """A node ({"role", "title", "frame", "children" ...}) as a fake AX element."""
     if node.get("unread"):
         return AXUIElementRef({"_dead": True}, pid)
-    attrs = {attr: node[key] for attr, key in pairs if key in node}
+    attrs = {attr: node[key] for key, attr in ATTRS.items() if key in node}
     if "actions" in node:
         attrs["_actions"] = tuple(node["actions"])
-    if isinstance(attrs.get("AXURL"), str):
-        attrs["AXURL"] = NSURL(attrs["AXURL"])
     if "frame" in node:
         f = node["frame"]
-        if frame_attr:
-            attrs["AXFrame"] = rect(f)
         attrs["AXPosition"] = AXValueRef(f"x:{f[0]:.6f} y:{f[1]:.6f} type = kAXValueCGPointType")
         attrs["AXSize"] = AXValueRef(f"w:{f[2]:.6f} h:{f[3]:.6f} type = kAXValueCGSizeType")
     if "children" in node:
-        attrs["AXChildren"] = NSArray(element(c, pairs, pid, frame_attr) for c in node["children"])
-    return AXUIElementRef(attrs, pid)
+        attrs["AXChildren"] = NSArray(element(c, pid) for c in node["children"])
+    me = AXUIElementRef(attrs, pid)
+    for c in attrs.get("AXChildren", ()):
+        c.attrs["AXParent"] = me
+    return me
 
 
 class RunningApp:
@@ -126,7 +122,8 @@ class World:
         self.systemwide = AXUIElementRef({}, 0)
         self.opened: list[str] = []
         self.set_calls: list[tuple[int, str, object]] = []
-        self.launchable: dict[str, tuple] = {}      # name -> (bundle id, pid, menubar, window)
+        self.things: list = []                      # elements that can be found by a point
+        self.launchable: dict[str, tuple] = {}      # name -> (bundle id, pid)
         self.open_does_nothing = False
         self._real_run = subprocess.run
         self.calls = 0
@@ -136,19 +133,15 @@ class World:
         self.ran: list[list[str]] = []                  # tools run (osascript, screencapture ...)
         self.tool_result: dict[str, tuple[int, str, str]] = {}   # argv[0] basename -> (rc, out, err)
         self.press_error = 0
+        self.browsers = {"com.brave.Browser"}           # as macOS has them registered
 
-    def add_app(self, name, bundle_id, pid, menubar=None, window=None, focused=None, regular=True,
-                frame_attr=True, front=False, path=None):
+    def add_app(self, name, bundle_id, pid, window=None, focused=None, regular=True, front=False, path=None):
         self.apps[pid] = RunningApp(name, bundle_id, pid, path or f"/Applications/{name}.app", regular)
         attrs = {"AXRole": "AXApplication", "AXTitle": name}
-        if menubar is not None:
-            attrs["AXMenuBar"] = element(menubar, T.MENU_ATTRS, pid)
         if window is not None:
-            w = element(window, T.ELEMENT_ATTRS, pid, frame_attr)
-            attrs["AXFocusedWindow"] = w
-            attrs["AXWindows"] = NSArray([w])
+            attrs["AXFocusedWindow"] = element(window, pid)
         if focused is not None:
-            attrs["AXFocusedUIElement"] = element(focused, T.ELEMENT_ATTRS, pid)
+            attrs["AXFocusedUIElement"] = element(focused, pid)
         self.app_elements[pid] = AXUIElementRef(attrs, pid)
         if front or not self.front_pid:
             self.front_pid = pid
@@ -202,6 +195,22 @@ class World:
             values.append(v if err == 0 else AXValueRef(f"error:{err} type = kAXValueAXErrorType"))
         return 0, NSArray(values)
 
+    def element_at(self, app, x, y, out):
+        """The innermost element with a frame around this point."""
+        assert out is None
+        found, todo = None, [app.attrs.get("AXFocusedWindow"), *self.things]
+        while todo:
+            el = todo.pop(0)
+            if el is None:
+                continue
+            todo += list(el.attrs.get("AXChildren", ()))
+            p, s = str(el.attrs.get("AXPosition", "")), str(el.attrs.get("AXSize", ""))
+            if p and s:
+                (px, py), (w, h) = [[float(v) for v in re.findall(r"\b[xywh]:(-?[\d.]+)", t)] for t in (p, s)]
+                if px <= x <= px + w and py <= y <= py + h:
+                    found = el
+        return (0, found) if found is not None else (NO_VALUE, None)
+
     def perform_action(self, el, action):
         if not self.trusted:
             return API_DISABLED
@@ -239,8 +248,7 @@ class World:
                     self.front_pid = pid
                     return subprocess.CompletedProcess(cmd, 0, "", "")
             if target in self.launchable:
-                bundle_id, pid, menubar, window = self.launchable[target]
-                self.add_app(target, bundle_id, pid, menubar, window, front=True)
+                self.add_app(target, *self.launchable[target], front=True)
                 return subprocess.CompletedProcess(cmd, 0, "", "")
             return subprocess.CompletedProcess(cmd, 1, "", f"Unable to find application named '{target}'")
         name = cmd[0].rsplit("/", 1)[-1]
@@ -260,6 +268,7 @@ class World:
         AS.AXUIElementCreateApplication = lambda pid: w.app_elements.get(pid, AXUIElementRef({"_dead": True}, pid))
         AS.AXUIElementCopyAttributeValue = w.copy_attribute
         AS.AXUIElementCopyMultipleAttributeValues = w.copy_multiple
+        AS.AXUIElementCopyElementAtPosition = w.element_at
         AS.AXUIElementSetAttributeValue = w.set_attribute
         AS.AXUIElementSetMessagingTimeout = lambda el, seconds: 0
         AS.AXUIElementGetPid = lambda el, out: (0, el.pid) if el.pid else (-25202, 0)
@@ -285,8 +294,10 @@ class World:
         Foundation.NSDate = types.SimpleNamespace(dateWithTimeIntervalSinceNow_=lambda s: s)
         Quartz = types.ModuleType("Quartz")
         Quartz.kCGEventLeftMouseDown, Quartz.kCGEventLeftMouseUp, Quartz.kCGMouseButtonLeft = 1, 2, 0
+        Quartz.kCGEventRightMouseDown, Quartz.kCGEventRightMouseUp, Quartz.kCGMouseButtonRight = 3, 4, 1
         Quartz.kCGHIDEventTap = 0
-        Quartz.kCGEventMouseMoved = 5
+        Quartz.CGEventSetIntegerValueField = lambda ev, f, v: ev.update({f: v}) if isinstance(ev, dict) else None
+        Quartz.kCGEventMouseMoved, Quartz.kCGEventLeftMouseDragged = 5, 6
         Quartz.CGEventCreateMouseEvent = lambda src, kind, pos, button: {"mouse": kind, "pos": tuple(pos)}
         Quartz.CGEventCreateKeyboardEvent = lambda src, code, down: {"key": code, "down": down}
         Quartz.CGEventCreateScrollWheelEvent = lambda src, unit, count, dy, dx=0: {"scroll": (dy, dx)}
@@ -313,4 +324,5 @@ class World:
         from fastcu.live import macos
         monkeypatch.setattr(macos.subprocess, "run", self.run)
         monkeypatch.setattr(macos.time, "sleep", lambda s: None)
+        monkeypatch.setattr(macos.MacOps, "_registered", staticmethod(lambda: self.browsers))
         return self

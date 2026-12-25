@@ -1,4 +1,4 @@
-"""fastcu.settings: defaults < file < environment < CLI flags, the file never holds a secret, the CLI."""
+"""fastcu.settings: defaults < file < environment < flags; the file never holds a secret."""
 import os
 
 import pytest
@@ -11,24 +11,24 @@ def write(p, text):
     return str(p)
 
 
-def test_defaults_are_local(tmp_path):
+def test_defaults(tmp_path):
     s = S.load(str(tmp_path / "none.toml"), env={})
-    assert s["handoff.mode"] == "local" and s["handoff.provider"] == "anthropic"
-    assert s["handoff.model"] == "claude-sonnet-5-5" and s["handoff.max_steps"] == 20
-    assert s["handoff.max_seconds"] == 180.0 and s["handoff.aws_region"] == ""
+    assert (s["handoff.mode"], s["handoff.provider"]) == ("online", "vercel")
+    assert s["handoff.thinking"] == "low" and s["handoff.max_steps"] == 20 and s["handoff.max_seconds"] == 180.0
+    assert s["speech.scribe_model"] == "scribe_v3_live"
+    assert (s["ui.mode"], s["ui.shortcut"], s["ui.hold"]) == ("act", "ctrl-opt-space", "ctrl-opt")
     assert set(s.sources.values()) == {"default"}
-    assert s["ui.mode"] == "act"                       # the interface really acts unless told otherwise
 
 
 def test_precedence_defaults_file_env_cli(tmp_path):
-    f = write(tmp_path / "s.toml", '[handoff]\nmode = "online"\nmax_steps = 5\nmax_seconds = 60\nmodel = "m-file"\n')
-    env = {"FASTCU_HANDOFF_MAX_STEPS": "7", "FASTCU_HANDOFF_MODEL": "m-env"}
-    s = S.load(f, env=env, cli={"handoff.model": "m-cli"})
+    f = write(tmp_path / "s.toml", '[handoff]\nmode = "online"\nmax_steps = 5\nmax_seconds = 60\nthinking = "off"\n')
+    env = {"FASTCU_HANDOFF_MAX_STEPS": "7", "FASTCU_HANDOFF_THINKING": "high"}
+    s = S.load(f, env=env, cli={"handoff.thinking": "max"})
     assert s["handoff.mode"] == "online" and s.sources["handoff.mode"] == "file"
     assert s["handoff.max_steps"] == 7 and s.sources["handoff.max_steps"] == "env"
-    assert s["handoff.model"] == "m-cli" and s.sources["handoff.model"] == "cli"
+    assert s["handoff.thinking"] == "max" and s.sources["handoff.thinking"] == "cli"
     assert s["handoff.max_seconds"] == 60.0 and isinstance(s["handoff.max_seconds"], float)
-    assert s["handoff.provider"] == "anthropic" and s.sources["handoff.provider"] == "default"
+    assert s["handoff.provider"] == "vercel" and s.sources["handoff.provider"] == "default"
 
 
 def test_path_from_environment_and_xdg(tmp_path):
@@ -40,15 +40,27 @@ def test_path_from_environment_and_xdg(tmp_path):
 
 
 @pytest.mark.parametrize("text, msg", [
-    ('[handoff]\nmode = "cloud"\n', "must be one of"),
-    ('[handoff]\nmax_steps = 0\n', "between"),
-    ('[handoff]\nmax_steps = "many"\n', "must be int"),
     ('[handoff]\napi_key = "sk-not-a-real-key"\n', "looks like a secret"),
     ('[handoff\n', "not valid TOML"),
 ])
 def test_bad_files_are_refused(tmp_path, text, msg):
     with pytest.raises(S.SettingsError, match=msg):
         S.load(write(tmp_path / "s.toml", text), env={})
+
+
+@pytest.mark.parametrize("line", ['mode = "cloud"', "max_steps = 0", 'max_steps = "many"'])
+def test_a_value_that_makes_no_sense_never_stops_the_start(tmp_path, line, capsys):
+    s = S.load(write(tmp_path / "s.toml", f"[handoff]\n{line}\n"), env={})
+    assert s.values == S.load(str(tmp_path / "none.toml"), env={}).values and len(s.notes) == 1
+
+
+@pytest.mark.parametrize("change, why", [({"handoff.mode": "cloud"}, "must be one of"), ({"handoff.max_steps": 0}, "between"),
+                                         ({"handoff.max_steps": "many"}, "must be int"), ({"ui.shortcut": " "}, "must not be empty"),
+                                         ({"nope": 1}, "unknown setting")])
+def test_what_is_written_is_checked(tmp_path, change, why):
+    with pytest.raises(S.SettingsError, match=why):
+        S.set_values(change, str(tmp_path / "s.toml"))
+    assert not (tmp_path / "s.toml").exists()
 
 
 def test_secret_never_echoed(tmp_path):
@@ -67,63 +79,41 @@ def test_bad_env_and_cli(tmp_path):
         {"handoff.mode": "online", "handoff.max_steps": "3"}
 
 
-def test_set_value_keeps_other_keys_and_round_trips(tmp_path):
+def test_writing_keeps_the_other_settings_and_checks_everything_first(tmp_path):
     f = str(tmp_path / "d" / "s.toml")
-    S.set_value("handoff.mode", "online", f)
-    S.set_value("handoff.max_seconds", "90", f)
+    S.set_values({"handoff.mode": "local"}, f)
+    S.set_values({"handoff.max_seconds": "90", "ui.hold": "none"}, f)
     s = S.load(f, env={})
-    assert s["handoff.mode"] == "online" and s["handoff.max_seconds"] == 90.0
-    with pytest.raises(S.SettingsError):
-        S.set_value("handoff.secret_key", "x", f)
-    assert "secret_key" not in open(f).read()
+    assert (s["handoff.mode"], s["handoff.max_seconds"], s["ui.hold"]) == ("local", 90.0, "none")
+    before = open(f).read()
+    for bad in ({"handoff.mode": "online", "handoff.secret_key": "x"}, {"ui.hold": "none", "handoff.max_steps": 0}):
+        with pytest.raises(S.SettingsError):
+            S.set_values(bad, f)
+    assert open(f).read() == before
 
 
-def test_cli_show_set_path(tmp_path, capsys, monkeypatch):
-    f = str(tmp_path / "s.toml")
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    for k in list(os.environ):
-        if k.startswith("FASTCU_"):
-            monkeypatch.delenv(k)
-    monkeypatch.setenv("FASTCU_HANDOFF_PROVIDER", "anthropic")     # no key for it here: online cannot be used
-    assert S.main(["--settings", f, "path"]) == 0
-    assert capsys.readouterr().out.strip() == f
-    assert S.main(["--settings", f, "show"]) == 0
-    out = capsys.readouterr().out
-    assert "handoff.mode = \"local\"    (default)" in out and "local only (nothing is sent" in out
-    assert S.main(["--settings", f, "set", "handoff.mode", "online"]) == 0
-    assert S.main(["--settings", f, "show"]) == 0
-    out = capsys.readouterr().out
-    assert "(file)" in out and "cannot be used" in out and "behaves as local" in out
-    assert S.main(["--settings", f, "set", "handoff.mode", "maybe"]) == 2
-    assert S.main(["--settings", f, "frobnicate"]) == 2
-
-
-def test_cli_show_never_prints_a_key(tmp_path, capsys, monkeypatch):
-    key = "sk-ant-api03-NEVER-PRINT-THIS"
-    monkeypatch.setenv("ANTHROPIC_API_KEY", key)
-    f = str(tmp_path / "s.toml")
-    S.main(["--settings", f, "set", "handoff.mode", "online"])
-    S.main(["--settings", f, "show"])
-    assert key not in capsys.readouterr().out
-
-
-def test_ui_mode_setting_and_its_precedence(tmp_path):
-    none = str(tmp_path / "none.toml")
-    assert S.load(none, env={})["ui.mode"] == "act" and S.env_name("ui.mode") == "FASTCU_UI_MODE"
-    f = write(tmp_path / "s.toml", '[ui]\nmode = "show"\n')
+def test_a_thinking_level_chosen_for_a_model_that_is_gone_does_not_count(tmp_path, capsys):
+    f = write(tmp_path / "s.toml", '[handoff]\nprovider = "deepseek"\nmodel = "deepseek-flash"\nthinking = "off"\n')
     s = S.load(f, env={})
-    assert s["ui.mode"] == "show" and s.sources["ui.mode"] == "file"
-    s = S.load(f, env={"FASTCU_UI_MODE": "act"})
-    assert s["ui.mode"] == "act" and s.sources["ui.mode"] == "env"
-    s = S.load(f, env={"FASTCU_UI_MODE": "act"}, cli=S.parse_assignments(["ui.mode=show"]))
-    assert s["ui.mode"] == "show" and s.sources["ui.mode"] == "cli"
-    with pytest.raises(S.SettingsError, match="must be one of"):
-        S.load(write(tmp_path / "bad.toml", '[ui]\nmode = "auto"\n'), env={})
-    with pytest.raises(S.SettingsError, match="must be one of"):
-        S.load(none, env={"FASTCU_UI_MODE": "dry"})
-    p = S.set_value("ui.mode", "show", str(tmp_path / "w.toml"))
-    assert '[ui]\nmode = "show"' in open(p).read() and S.load(p, env={})["ui.mode"] == "show"
-    assert any(line.strip().startswith("ui.mode = ") for line in S.describe(S.load(none, env={}), env={}))
+    assert (s["handoff.provider"], s["handoff.thinking"]) == ("vercel", "low") and 'thinking = "off"' in open(f).read()
+    S.set_values({"handoff.provider": "vercel", "handoff.thinking": "off"}, f)
+    assert S.load(f, env={})["handoff.thinking"] == "off"
+
+
+def test_a_file_of_the_app_before_the_overhaul_still_opens(tmp_path, capsys):
+    """Its providers, speech model and memory are gone: those lines are left alone and the defaults count."""
+    f = write(tmp_path / "s.toml", '[handoff]\nprovider = "anthropic"\nmodel = "claude-opus-5-5"\nmode = "online"\n'
+              '[speech]\nmodel = "parakeet"\n[ui]\nwelcomed = true\ntype_shortcut = "ctrl-opt-t"\n')
+    s = S.load(f, env={})
+    assert (s["handoff.provider"], s["handoff.thinking"]) == ("vercel", "low") and len(s.notes) == 5
+    S.set_values({"ui.hold": "none"}, f, env={})
+    assert 'model = "parakeet"' in open(f).read() and "welcomed = true" in open(f).read()
+
+
+def test_a_file_that_still_has_venice_and_jev_opens(tmp_path, capsys):
+    f = write(tmp_path / "s.toml", '[handoff]\nprovider = "venice"\nthinking = "high"\n[actions]\nuse_jev = true\njev_model = "jev-latest"\n')
+    s = S.load(f, env={})
+    assert (s["handoff.provider"], s["handoff.thinking"]) == ("vercel", "low") and "actions.use_jev" not in s.values
 
 
 def test_settings_of_another_version_are_left_alone(tmp_path, capsys):
@@ -133,6 +123,6 @@ def test_settings_of_another_version_are_left_alone(tmp_path, capsys):
     st = S.load(f, env={})
     assert st["handoff.mode"] == "online" and "future.thing" not in st.values
     assert any("future.thing" in n for n in st.notes) and "future.thing" in capsys.readouterr().err
-    S.set_value("handoff.mode", "local", f, env={})
+    S.set_values({"handoff.mode": "local"}, f, env={})
     text = open(f).read()
     assert 'thing = "x"' in text and 'mode = "local"' in text

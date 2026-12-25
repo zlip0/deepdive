@@ -1,13 +1,12 @@
 """The Settings window on the Mac: a normal titled window (traffic lights, resizable, remembers its place) whose
-whole content is a WKWebView showing fastcu/ui/settings/ (the page paints its own flat sidebar and content: the
-"App" look, not System Settings' translucent sidebar). The page posts small commands (window.webkit.messageHandlers.opendive); Prefs
+whole content is a WKWebView showing fastcu/ui/settings/. The page posts small commands (window.webkit.messageHandlers.opendive); Prefs
 (fastcu/ui/prefs.py) applies them and the new state goes back with window.opendive.update(state).
 
     win = SettingsWindow(shell, prefs)
     win.show("models")                             # builds the window the first time; brings it forward
     win.push(state)                                # from any thread: drawn on the main thread
 
-Main thread only, except push(). Nothing here is run on Linux; tests/test_mac_settings.py checks the pure parts.
+Main thread only, except push().
 """
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ import threading
 SETTINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings")
 SIZE = (780, 560)                                  # points; the page is laid out for 680 x 460 and up
 MIN_SIZE = (680, 460)
-SIDEBAR_W = 184                                    # settings.css --sidebar-w
 DRAG_H = 52                                        # settings.css .drag: the strip at the top that moves the window
 AUTOSAVE = "OpenDiveSettings"                      # the window's frame is kept between runs
 STYLE = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 15)   # titled, closable, miniaturizable, resizable,
@@ -216,9 +214,6 @@ class SettingsWindow:
         self.window.makeKeyAndOrderFront_(None)
         self.prefs.push()
 
-    def is_open(self) -> bool:
-        return bool(self.window is not None and self.window.isVisible())
-
     def close(self) -> None:
         if self.window is not None and self.window.isVisible():
             self.window.performClose_(None)
@@ -226,9 +221,7 @@ class SettingsWindow:
     def closed(self) -> None:
         """The window went away (its close button, Cmd-W or close()): the app that was in front gets the
         keyboard back, and a shortcut being recorded is let go."""
-        _resume = getattr(self.shell, "pause_shortcuts", None)
-        if _resume is not None:
-            _resume(False)
+        self.shell.pause_shortcuts(False)
         prev, self.front_before = self.front_before, None
         if prev is not None and not bool(prev.isTerminated()):
             try:
@@ -270,7 +263,3 @@ class SettingsWindow:
                 self.ucc.removeScriptMessageHandlerForName_(HANDLER)
             except Exception:
                 pass
-        try:
-            self.prefs.close()
-        except Exception:
-            pass

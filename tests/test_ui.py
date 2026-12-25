@@ -1,443 +1,349 @@
-"""fastcu.ui: the event schema, the session observer (exact event sequences from the real session on the
-simulated Mac, no behaviour change without it), the engine's commands, the recorded demo scripts (up to
-date with what the session emits) and, when node + Playwright are installed, the HUD page in a headless
-browser (tests/ui_dom_check.js)."""
-import ast
-import importlib.util
+"""fastcu.ui: the events, how they are worded, what the engine makes of the session's records, and its commands: stop, listen,
+confirm. The pages themselves are run in test_pages.py."""
 import json
 import os
 import queue
 import re
-import shutil
-import subprocess
-import sys
 import threading
 import time
 
 import pytest
 
 from fastcu.live import hands as H
-from fastcu.live import trace as TR
-from fastcu.live.macos import MacOps
-from fastcu.live.screen import Capturer
-from fastcu.live.session import Session
-from fastcu.live.speech import END, STOP, WORD, LineSource, WordEvent
-from fastcu.mac import ax
+from fastcu.live import session as SE
+from fastcu.live.speech import END, FORGET, KEEP, STOP, TYPED, WORD, WordEvent
 from fastcu.ui import events as E
 from fastcu.ui import labels as L
-from fastcu.ui.engine import Engine, ObservedBig, Translator
+from fastcu.ui.engine import Engine, Translator
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HUD = os.path.join(ROOT, "fastcu", "ui", "hud")
-
-
-def _recorder():
-    spec = importlib.util.spec_from_file_location("ui_record_demo", os.path.join(ROOT, "scripts", "ui_record_demo.py"))
-    m = importlib.util.module_from_spec(spec)
-    sys.modules["ui_record_demo"] = m       # dataclasses look the module up while the class is built
-    spec.loader.exec_module(m)
-    return m
+HUD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fastcu", "ui", "hud")
 
 
-R = _recorder()
+class Pilot:
+    """Runs what it is given as one action: "ask" asks first, "slow" waits until it is let go."""
+
+    def __init__(self):
+        self.done, self.entered, self.release = [], threading.Event(), threading.Event()
+
+    def warm(self):
+        pass
+
+    def run(self, said, s):
+        s.note("thinking", on=True)
+        if "slow" in said:
+            self.entered.set()
+            assert self.release.wait(10)
+        s.note("thinking", on=False)
+        plan = H.Plan("app", f"Open {said}", said, said)
+        plan.does(self.done.append, said)
+        s.note("plan", kind=plan.kind, label=plan.label, rect=None)
+        r = H.Result(H.FAILED, said, "no") if "ask" in said and not s.ask("Really?", "I heard “cloud”") else \
+            s.hands.execute(plan, dry_run=s.dry_run)
+        s.log("result", status=r.status, reason=r.reason)
+        return SE.DONE if r.ok else SE.FAILED
 
 
-# ---------------------------------------------------------------- the schema
-
-def test_events_and_commands_validate():
-    e = E.event("word", 1.234567, i=0, text="open", revised=False)
-    assert e == {"v": 1, "type": "word", "t": 1.235, "i": 0, "text": "open", "revised": False}
-    assert json.loads(json.dumps(e)) == e
-    E.event("action", 0, id=1, candidate="app:Spotify", kind="app", tier="look", label="Open Spotify",
-            past="Opened Spotify", would="Would open Spotify", app="Spotify", rect=None, words=[0, 1], trigger=1,
-            own=True, end_signal=None, who="rule:app", mode="show")
-    for bad in [{"v": 2, "type": "word", "t": 0, "i": 0, "text": "x", "revised": False},
-                {"v": 1, "type": "nope", "t": 0},
-                {"v": 1, "type": "word", "t": 0, "i": 0, "text": "x"},                      # missing field
-                {"v": 1, "type": "word", "t": 0, "i": "0", "text": "x", "revised": False},   # wrong type
-                {"v": 1, "type": "state", "t": 0, "state": "dancing", "prev": None},          # not an enum value
-                {"v": 1, "type": "mode", "t": 0, "mode": "act", "pending": 1}]:               # 1 is not a bool
-        with pytest.raises(ValueError):
-            E.validate_event(bad)
-    with pytest.raises(ValueError):
-        E.event("action", 0, id=1, candidate="x", kind="element", tier=None, label="", past="", would="", app=None,
-                rect=[1, 2, 3], words=[], trigger=None, own=False, end_signal=None, who=None, mode="show")
-    assert E.command("confirm", id=3, answer="no") == {"v": 1, "cmd": "confirm", "id": 3, "answer": "no"}
-    E.command("layout", width=460, height=52.5, surfaces=[[0, 0, 460, 52, 26]], visible=True)
-    # HUD v2: the optional voice level (0..1), hello's optional voice flag
-    assert E.event("level", 2.0, level=0.5)["level"] == 0.5
-    E.event("hello", 0, mode="act", engine="fastcu", source="live", voice=False)
-    for bad in [dict(level=1.5), dict(level=-0.1), dict(level="loud"), dict(level=True)]:
-        with pytest.raises(ValueError):
-            E.event("level", 0, **bad)
-    with pytest.raises(ValueError):
-        E.event("hello", 0, mode="act", engine="fastcu", source="live", voice="yes")
-    with pytest.raises(ValueError):
-        E.command("layout", width=460, height=52, visible="no")
-    for bad in [{"v": 1, "cmd": "confirm", "id": 1, "answer": "maybe"}, {"v": 1, "cmd": "mode", "mode": "auto"},
-                {"v": 1, "cmd": "launch"}, {"cmd": "stop"}]:
-        with pytest.raises(ValueError):
-            E.validate_command(bad)
-
-
-
-
-def test_labels():
-    assert L.labels("app", "app:Spotify", "Spotify") == ("Open Spotify", "Opened Spotify", "Would open Spotify")
-    assert L.labels("menu", "m", "File > New Folder")[0] == "Choose File › New Folder"
-    assert L.labels("element", "el", "Back", "button")[2] == "Would press Back"
-    assert L.labels("system", "sys:play_pause", "Play or pause media")[1] == "Play or pause media"
-    assert L.labels("system", "sys:volume_up", "Volume up")[2] == "Would do: Volume up"
-    assert L.labels("route", "route:web.search", "Search the web", slots={"query": "cats"})[1] == \
-        "Searched the web for “cats”"
-    assert L.labels("route", "route:type", "Type text")[0] == "Type text"
-    assert L.short_reason("unsupported", "no public API; a Shortcuts shortcut could do it") == "no public API"
-    assert L.short_reason("failed", "front app is {'name': 'Finder'}") == "the app did not come to the front"
-    assert L.confirm_reason("irreversible (final tier)") == "This cannot be undone."
-
-
-# ---------------------------------------------------------------- the observer: exact sequences
-
-def sig(e):
-    t = e["type"]
-    if t == "action":
-        return (f"action:{e['id']}:{e['candidate']}:own={e['own']}:trigger={e['trigger']}:rect={e['rect'] is not None}:"
-                f"{e['mode']}")
-    if t == "typing":
-        return f"typing:{e['phase']}:{e['text']!r}" + (f":removed={e['removed']}" if e["phase"] == "cancel" else "")
-    if t == "result":
-        return f"result:{e['action']}:{e['status']}"
-    if t == "confirm":
-        return f"confirm:{e['action']}:asked={e['asked']}:text={e['text']!r}"
-    return {"command": lambda: f"command:{e['phase']}", "step": lambda: f"step:{e['app']}",
-            "confirm_result": lambda: f"confirm_result:{e['answer']}",
-            "handoff": lambda: f"handoff:{e['text']!r}:{e.get('route')}",
-            "handoff_mode": lambda: f"handoff_mode:{e['mode']}:available={e['available']}",
-            "agent": lambda: f"agent:{e['phase']}:{e['mode']}" + (f":{e['status']}" if e["phase"] == "end" else "")
-            }.get(t, lambda: t)()
-
-
-EXPECTED = {}
-for _line in open(os.path.join(os.path.dirname(__file__), "ui_expected_sequences.txt")):
-    if _line.strip():
-        _name, _rest = _line.split(" ", 1)
-        EXPECTED[_name] = ast.literal_eval(_rest)
-
-
-@pytest.fixture(scope="module")
-def recorded():
-    return {sc.name: R.record(sc) for sc in R.SCENARIOS}
-
-
-@pytest.mark.parametrize("name", [sc.name for sc in R.SCENARIOS])
-def test_exact_event_sequence_of_each_scenario(recorded, name):
-    evs = recorded[name]["events"]
-    for e in evs:
-        E.validate_event(e)
-    got = [sig(e) for e in evs if e["type"] not in ("state", "word", "hello", "timing")]
-    assert got == EXPECTED[name]
-    ts = [e["t"] for e in evs]
-    assert ts == sorted(ts)                                # in time order
-    words = [e["text"] for e in evs if e["type"] == "word"]
-    assert words == " ".join(recorded[name]["lines"]).split()   # every heard word once, carried words not again
-    states = [e["state"] for e in evs if e["type"] == "state"]
-    assert states[0] == "idle" and states[-1] == "idle" and set(states) <= set(E.STATES)
-
-
-def test_scenario_semantics(recorded):
-    ev = recorded["spotify"]["events"]
-    act = next(e for e in ev if e["type"] == "action")
-    i_and = next(k for k, e in enumerate(ev) if e["type"] == "word" and e["text"] == "and")
-    i_done = next(k for k, e in enumerate(ev) if e["type"] == "result" and e["action"] == act["id"])
-    assert act["label"] == "Open Spotify" and act["own"] and act["words"] == [0, 1] and i_done < i_and
-    assert ev[i_done]["label"] == "Opened Spotify"          # done before "and" is heard: mid-sentence
-    assert [e["app"] for e in ev if e["type"] == "step"] == ["Finder", "Spotify"]   # the desktop follows these
-    timing = next(e for e in ev if e["type"] == "timing" and e["action"] == act["id"])
-    assert timing["own"] and timing["word_to_action_ms"] is not None
-    ty = [e for e in recorded["typing"]["events"] if e["type"] == "typing"]
-    assert not ty[0]["enter"] and ty[-1]["phase"] == "commit" and "TextEdit" in ty[0]["target"]
-    conf = [e for e in recorded["confirm"]["events"] if e["type"] == "confirm"]
-    assert all(c["asked"] for c in conf) and conf[1]["text"] == "git push origin main"
-    # never confirmed by anything but the (scripted) person: the yes comes ANSWER_S after the question
-    cr = [e for e in recorded["confirm"]["events"] if e["type"] == "confirm_result"]
-    assert [round(r["t"] - c["t"], 3) for c, r in zip(conf, cr)] == [R.ANSWER_S, R.ANSWER_S]
-    # the ring lands on the drawing: the action's rectangle is the simulated Back button's frame
-    back = R.DESK["Finder"]["elements"][0][2]
-    ring = next(e for e in recorded["ring"]["events"] if e["type"] == "action")
-    assert ring["rect"] == [float(x) for x in back] and ring["mode"] == "act"
-    assert recorded["ring"]["screen"]["apps"]["Finder"]["elements"][0] == {"label": "Back", "frame": back}
-    show = recorded["show-me"]["events"]
-    assert all(e["mode"] == "show" for e in show if e["type"] == "action")
-    assert next(e for e in show if e["type"] == "action")["rect"] == [float(x) for x in back]
-    assert not [e for e in show if e["type"] == "confirm" and e["asked"]]
-    assert {e["status"] for e in show if e["type"] == "result"} == {"dry_run"}
-    fail = {e["status"]: (e["label"], e["why"]) for e in recorded["failure"]["events"] if e["type"] == "result"}
-    assert fail["unsupported"] == ("Can’t turn Do Not Disturb on or off yet", "no public API")
-    assert fail["failed"] == ("Couldn’t go to taxes folder", "no folder named 'taxes folder' in the home folder")
-    # the online agent's click is inside the simulated Search field (the desktop focuses what is under it)
-    sx, sy, sw, sh = R.DESK["Finder"]["elements"][2][2]
-    click = next(e for e in recorded["handoff-act"]["events"] if e["type"] == "action")["rect"]
-    assert sx <= click[0] + click[2] / 2 <= sx + sw and sy <= click[1] + click[3] / 2 <= sy + sh
-    # the replay's level is made up in the page: no recorded script carries a level event
-    assert not [e for sc in recorded.values() for e in sc["events"] if e["type"] == "level"]
-
-
-def test_the_text_field_draws_no_page_shadow_in_the_mac_shell():
-    """Owner, 2026-12-15 ("weird border"): with the text field open the page drew its own drop shadow inside the
-    Mac panel, which cut it off at the window's edge: a grey frame around the capsule."""
-    css = open(os.path.join(HUD, "hud.css"), encoding="utf-8").read()
-    rule = re.search(r"""^\.fc-native \.fc-cap\[data-line="input"\]\.fc-surface \{([^}]*)\}""", css, re.M)
-    assert rule and "var(--shadow)" not in rule.group(1) and "var(--accent-line)" in rule.group(1)
-    native = [m for m in re.finditer(r"^(\.fc-native[^{,]*)\{([^}]*)\}", css, re.M) if "var(--shadow)" in m.group(2)]
-    assert native and all(".fc-pageshadow" in m.group(1) for m in native)   # only where the shell leaves room
-
-
-def test_the_preview_is_one_file_with_no_outside_resources():
-    page = open(os.path.join(HUD, "preview.html"), encoding="utf-8").read()
-    assert "<link" not in page and " src=" not in page                 # every stylesheet and script inlined
-    assert not re.findall(r"""(?:https?:)?//[a-z0-9.-]+\.[a-z]{2,}/""", re.sub(r"http://www\.w3\.org/\S*", "", page))
-    assert "Simulated desktop" in page and "simulated Finder" in page  # the page says what it is
-    # v1's bubble is gone, not kept as an option
-    for gone in ("fc-chip", "fc-typing", "fc-foot", "fc-mode", "fc-handoff", "fc-pill"):
-        assert gone not in page, gone
-    # the Mac pages carry no inline style (their CSP would drop it: the v1 pages lost their layout that way)
-    for name in ("index.html", "ring.html"):
-        html = open(os.path.join(HUD, name), encoding="utf-8").read()
-        assert "style-src 'self'" in html and "<style" not in html and " style=" not in html
-
-
-def test_demo_scripts_are_up_to_date():
-    stale = [os.path.relpath(p, ROOT) for p, content in R.outputs().items()
-             if not os.path.exists(p) or open(p, encoding="utf-8").read() != content]
-    assert stale == [], "run: python scripts/ui_record_demo.py"
-
-
-# ---------------------------------------------------------------- no observer: no change
-
-from test_live_session import Model, NF, TRASH, world  # noqa: E402,F401
-
-
-def _run(world, tmp_path, observer, lines, small, big, dry_run=True, ask=None, sub="a"):
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    out = []
-    tr = TR.Trace(None)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    b = Model(big)
-    pol = WhenbigPolicy(Model(small), b if observer is None else ObservedBig(b, observer), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=tr, out=out.append, ask=ask, dry_run=dry_run, settle_s=0, observer=observer)
-    sess.run(LineSource(lines))
-    ev = [{k: v for k, v in e.items() if k not in ("t", "word_to_action_ms", "word_to_typing_ms", "ms", "timings_ms")} for e in tr.events]
-    # a capture id carries a process-wide counter and the wall-clock second it was taken
-    ev = json.loads(re.sub(r"live\d+-(.*?)-\d{8}-\d{6}", r"liveN-\1-T", json.dumps(ev)))
-    out = [re.sub(r"\d+ ms", "N ms", x) for x in out]           # wall-clock timings in the printed lines
-    return out, ev, sess
-
-
-def test_observer_changes_nothing(world, tmp_path):
-    small = {"new folder": {NF: 9.0}, "empty the trash": {TRASH: 9.0}}
-    big = {"new folder": {NF: 0.9, "@not_yet": 0.01}, "empty the trash": {TRASH: 0.9, "@not_yet": 0.5}}
-    lines = ["open spotify and new folder", "empty the trash", "new stop"]
-    seen = []
-    a = _run(world, tmp_path, None, lines, small, big)
-    b = _run(world, tmp_path, Translator(seen.append), lines, small, big)
-    assert a[0] == b[0] and a[1] == b[1] and seen
-    assert isinstance(b[2].trace, object) and b[2].trace.events is not None and a[2].observer is None
-    # executing, a declined confirmation: the same, and the observer saw the question before the answer
-    seen.clear()
-    a = _run(world, tmp_path, None, ["empty the trash"], small, big, dry_run=False, ask=lambda q: False)
-    b = _run(world, tmp_path, Translator(seen.append), ["empty the trash"], small, big, dry_run=False,
-             ask=lambda q: False)
-    assert a[0] == b[0] and a[1] == b[1]
-    kinds = [e["type"] for e in seen]
-    assert kinds.index("confirm") < kinds.index("confirm_result")
-
-
-def test_a_broken_observer_reports_and_the_session_goes_on(world, tmp_path):
-    seen = []
-    tr = Translator(seen.append)
-    tr._on_plan = lambda rec, s: 1 / 0
-    out, _, sess = _run(world, tmp_path, tr, ["new folder"], {"new folder": {NF: 9.0}},
-                        {"new folder": {NF: 0.9, "@not_yet": 0.01}})
-    assert any("[dry_run]" in o for o in out)
-    assert any(e["type"] == "error" and "ZeroDivisionError" in e["message"] for e in seen)
-
-
-# ---------------------------------------------------------------- the engine: commands in
-
-def _engine(world, small, big, dry_run=True):
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
+def parts(dry_run=False):
     seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model(small), ObservedBig(Model(big), tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=dry_run, settle_s=0, observer=tr)
-    eng = Engine(sess, tr)
-    eng.start()
-    return eng, seen
+    tr = Translator(seen.put, mode="show" if dry_run else "act")
+    return SE.Session(Pilot(), H.Hands(object()), out=lambda t: None, dry_run=dry_run, observer=tr), tr, seen
 
 
-def _until(seen, pred, timeout=10.0):
+def until(seen, pred, timeout=10.0):
     got, t = [], time.monotonic()
     while time.monotonic() - t < timeout:
         try:
             e = seen.get(timeout=0.1)
         except queue.Empty:
             continue
+        E.validate_event(e)
         got.append(e)
         if pred(e):
             return got
     raise AssertionError(f"timed out; got {[x['type'] for x in got]}")
 
 
-def test_engine_typed_words_mode_switch_and_confirmation(world, tmp_path):
-    small = {"empty the trash": {TRASH: 9.0}}
-    big = {"empty the trash": {TRASH: 0.9, "@not_yet": 0.5}}
-    eng, seen = _engine(world, small, big)
-    eng.command(E.command("ready"))
-    hello = _until(seen, lambda e: e["type"] == "hello")[-1]
-    assert hello["mode"] == "show" and hello["voice"] is False            # this engine has no microphone
-    eng.command(E.command("mode", mode="act"))                 # idle: applied at once
-    m = _until(seen, lambda e: e["type"] == "mode")[-1]
-    assert m["mode"] == "act" and not m["pending"]
-    assert eng.session.dry_run is False
-    for w in ("empty", "the", "trash"):
-        eng.command(E.command("word", text=w))
-    eng.command(E.command("end"))
-    ask = _until(seen, lambda e: e["type"] == "confirm")[-1]
-    assert ask["asked"] and world.performed == []
-    time.sleep(0.3)
-    assert world.performed == []                               # nothing confirms on its own
-    eng.command(E.command("confirm", id=ask["id"] + 7, answer="yes"))   # a stale id is ignored
-    time.sleep(0.2)
-    assert world.performed == []
-    eng.command(E.command("confirm", id=ask["id"], answer="no"))
-    res = _until(seen, lambda e: e["type"] == "result")[-1]
-    assert res["status"] == "declined" and world.performed == []
-    _until(seen, lambda e: e["type"] == "command" and e["phase"] == "end")
+def say(eng, text):
+    for w in text.split():
+        eng.inbox.put(WordEvent(WORD, w))
+    eng.inbox.put(WordEvent(END))
+
+
+def over(e):
+    return e["type"] == "command" and e["phase"] == "end"
+
+
+# ---------------------------------------------------------------- the events and their words
+
+def test_events_and_commands_are_checked():
+    e = E.event("word", 1.234567, i=0, text="open", revised=False)
+    assert e == {"v": 1, "type": "word", "t": 1.235, "i": 0, "text": "open", "revised": False} == json.loads(json.dumps(e))
+    E.event("reply", 0, kind="answer", text="It is due on 3 March.", sub="")
+    E.event("action", 0, id=1, kind="app", label="Open Notes", rect=None, mode="show")
+    word = {"v": 1, "type": "word", "t": 0, "i": 0, "text": "x", "revised": False}
+    for bad in ({**word, "v": 2}, {"v": 1, "type": "nope", "t": 0}, {k: v for k, v in word.items() if k != "revised"}, {**word, "i": "0"},
+                {**word, "i": True}, {"v": 1, "type": "state", "t": 0, "state": "dancing", "prev": None},
+                {"v": 1, "type": "reply", "t": 0, "kind": "shout", "text": "", "sub": ""}, {"v": 1, "type": "level", "t": 0, "level": 1.5}):
+        with pytest.raises(ValueError):
+            E.validate_event(bad)
+    with pytest.raises(ValueError):
+        E.event("action", 0, id=1, kind="click", label="", rect=[1, 2, 3], mode="act")
+    assert E.command("confirm", id=3, answer="no") == {"v": 1, "cmd": "confirm", "id": 3, "answer": "no"}
+    E.command("layout", width=460, height=52.5, surfaces=[[0, 0, 460, 52, 26]], visible=True)
+    for bad in ({"v": 1, "cmd": "confirm", "id": 1, "answer": "maybe"}, {"v": 1, "cmd": "word", "text": "typed"}, {"cmd": "stop"},
+                {"v": 1, "cmd": "layout", "width": 460, "height": 52, "visible": "no"}):
+        with pytest.raises(ValueError):
+            E.validate_command(bad)
+
+
+@pytest.mark.parametrize("status, label, reason, says", [
+    (H.DONE, "Open Notes", "", "Opened Notes"), (H.DONE, "Volume up", "", "Volume up"), (H.DONE, "Click: Send", "", "Clicked: Send"),
+    (H.DRY_RUN, "Open Notes", "", "Would open Notes"), (H.DRY_RUN, "Volume up", "", "Would do: Volume up"),
+    (H.FAILED, "Open Notes", "x", "Couldn’t open Notes"),
+    (H.FAILED, "Volume up", "x", "Didn’t work: Volume up"), (H.FAILED, "Open Notes", L.STOPPED + "stop", "Stopped, not done: Open Notes")])
+def test_how_a_result_is_worded(status, label, reason, says):
+    assert L.result_label(status, label, reason) == says
+
+
+def test_reasons_are_short():
+    assert L.short_reason(H.FAILED, "the app did not come to the front; it may be hidden") == "the app did not come to the front"
+    assert L.short_reason(H.FAILED, "word " * 40).endswith("…") and len(L.short_reason(H.FAILED, "word " * 40)) <= 61
+    assert L.short_reason(H.FAILED, L.STOPPED + "esc esc") == "you stopped it" and L.short_reason(H.DONE, "x") == ""
+    assert L.confirm_reason("it was “cloud”") == "It was “cloud”." and L.confirm_reason("") == ""
+
+
+# ---------------------------------------------------------------- what the engine makes of a session
+
+def run(*lines, dry_run=False, answer=None):
+    sess, tr, seen = parts(dry_run)
+    eng = Engine(sess, tr)
+    eng.start()
+    got = []
+    for line in lines:
+        say(eng, line)
+        if answer:
+            got += until(seen, lambda e: e["type"] == "confirm")
+            time.sleep(0.15)
+            assert sess.pilot.done == []                         # nothing confirms on its own
+            eng.command(E.command("confirm", id=got[-1]["id"] + 7, answer="yes"))          # an old card's answer counts for nothing
+            time.sleep(0.15)
+            assert sess.pilot.done == []
+            eng.command(E.command("confirm", id=got[-1]["id"], answer=answer))
+        got += until(seen, over)
+    eng.close()
+    return got, sess.pilot.done
+
+
+def test_a_command_from_its_first_word_to_its_result():
+    got, done = run("open notes")
+    assert [e["type"] for e in got if e["type"] != "state"] == ["command", "word", "word", "action", "result", "command"]
+    assert [e["state"] for e in got if e["type"] == "state"] == ["listening", "thinking", "listening", "acting"][:4] or \
+        [e["state"] for e in got if e["type"] == "state"][:2] == ["listening", "thinking"]
+    assert got[-1]["utterance"] == "open notes" and done == ["open notes"]
+    assert [e["t"] for e in got] == sorted(e["t"] for e in got)
+
+
+def test_show_me_does_nothing():
+    got, done = run("notes", dry_run=True)
+    assert done == [] and [(e["status"], e["label"]) for e in got if e["type"] == "result"] == [("dry_run", "Would open notes")]
+    assert [e["mode"] for e in got if e["type"] == "action"] == ["show"]
+
+
+@pytest.mark.parametrize("answer, status", [("yes", "done"), ("no", "failed")])
+def test_a_card_waits_for_the_person(answer, status):
+    got, done = run("ask", answer=answer)
+    assert [(e["what"], e["reason"]) for e in got if e["type"] == "confirm"] == [("Really?", "I heard “cloud”.")]
+    assert [e["answer"] for e in got if e["type"] == "confirm_result"] == [answer] and bool(done) == (answer == "yes")
+    assert [e["status"] for e in got if e["type"] == "result"] == [status]
+
+
+def test_a_stop_is_shown_at_once_and_an_answer_that_comes_later_is_not_acted_on():
+    sess, tr, seen = parts()
+    eng = Engine(sess, tr)
+    eng.start()
+    say(eng, "slow thing")
+    assert sess.pilot.entered.wait(5)
     eng.command(E.command("stop"))
-    _until(seen, lambda e: e["type"] == "state" and e["state"] == "stopped")
+    until(seen, lambda e: e["type"] == "state" and e["state"] == "stopped", timeout=2)           # while the model is still busy
+    sess.pilot.release.set()
+    got = until(seen, lambda e: over(e) and e["stopped"])
+    assert sess.pilot.done == [] and [(e["status"], e["why"]) for e in got if e["type"] == "result"] == [("failed", "you stopped it")]
+    say(eng, "notes")                                                                            # the next command acts again
+    until(seen, over)
+    assert sess.pilot.done == ["notes"]
     eng.close()
 
 
-def test_engine_mode_switch_waits_for_the_command_to_end(world):
-    eng, seen = _engine(world, {}, {})
-    eng.inbox.put(WordEvent(WORD, "hello"))
-    _until(seen, lambda e: e["type"] == "word")
-    eng.command(E.command("mode", mode="act"))                  # mid-command: pending
-    m = _until(seen, lambda e: e["type"] == "mode")[-1]
-    assert m["pending"] and eng.session.dry_run is True
-    eng.command(E.command("end"))
-    eng.command(E.command("word", text="next"))                 # the next command applies it first
-    m = _until(seen, lambda e: e["type"] == "mode")[-1]
-    assert not m["pending"] and m["mode"] == "act" and eng.session.dry_run is False
+def test_a_question_asked_after_a_stop_is_a_no_without_waiting():
+    sess, tr, _ = parts()
+    eng = Engine(sess, tr)
+    eng.gate.close("esc esc")
+    t = time.monotonic()
+    assert sess.ask("Empty the Trash?", "") is False and time.monotonic() - t < 0.5
+
+
+def test_what_opendive_says_and_its_question_that_goes_when_it_is_answered():
+    seen = []
+    tr = Translator(seen.append)
+    sess = SE.Session(Pilot(), H.Hands(object()), out=lambda t: None, observer=tr)
+    sess.reply(SE.TOLD, "It is due on 3 March.")
+    sess.reply(SE.QUESTION, "To whom?")
+    sess.note("answered")
+    tr.problem("Scribe can't be used.", "Offline.")
+    assert [(e["kind"], e["text"], e["sub"]) for e in seen if e["type"] == "reply"] == [
+        ("answer", "It is due on 3 March.", ""), ("question", "To whom?", ""), ("question", "", ""),
+        ("problem", "Scribe can't be used.", "Offline.")]
+
+
+def test_the_reasoning_model_at_work():
+    seen = []
+    tr = Translator(seen.append)
+    for rec in ({"phase": "start", "label": "DeepSeek"}, {"phase": "plan", "text": "Opening the email"}, {"phase": "end", "status": "done"}):
+        tr({"event": "agent", "label": "", "text": "", "status": None, **rec}, None)
+        assert tr.state == ("idle" if rec["phase"] == "end" else "thinking")
+    assert [(e["phase"], e["label"], e["text"], e["status"]) for e in seen if e["type"] == "agent"] == [
+        ("start", "DeepSeek", "", None), ("plan", "DeepSeek", "Opening the email", None), ("end", "DeepSeek", "", "done")]
+
+
+def test_the_words_as_they_were_finally_read():
+    sess, tr, seen = parts()
+    eng = Engine(sess, tr)
+    eng.start()
+    from fastcu.live.speech import REVISE
+    for w in ("book", "granola", "now"):
+        eng.inbox.put(WordEvent(WORD, w))
+    eng.inbox.put(WordEvent(REVISE, "open granola")), eng.inbox.put(WordEvent(END))
+    line = []
+    for e in until(seen, over):
+        if e["type"] == "word":
+            line[e["i"]:e["i"] + 1] = [e["text"]]
+    assert line == ["open", "granola", ""] and sess.pilot.done == ["open granola"]
     eng.close()
+
+
+def test_a_record_that_cannot_be_shown_never_takes_the_session_down():
+    seen = []
+    Translator(seen.append)({"event": "result", "status": "done"}, None)
+    tr = Translator(seen.append)
+    tr({"event": "plan"}, None)
+    assert [e["where"] for e in seen if e["type"] == "error"] == ["ui:plan"]
+
+
+# ---------------------------------------------------------------- listening
+
+class Ear:
+    """What the engine tells the listener (fastcu.live.voice.Listener)."""
+
+    def __init__(self):
+        self.begun = 0
+
+    def begin(self):
+        self.begun += 1
+
+    def unhold(self):
+        pass
 
 
 class FakeVoice:
-    """A voice source that reports a level per audio block and hears two words (fastcu.live.voice.VoiceSource's
-    surface: events() and the optional on_level)."""
+    """Reports a level per block of sound and hears two words (fastcu.live.voice.VoiceSource)."""
 
     def __init__(self):
-        self.on_level = None
-        self.go = threading.Event()
+        self.audio, self.listener, self.on_level, self.go = type("A", (), {"closed": True, "close": lambda s: None})(), Ear(), None, threading.Event()
 
     def events(self):
         self.go.wait(5)
-        for lv in (0.0, 0.4, 1.7):                              # one per block; out of range is clipped
+        for lv in (0.0, 0.4, 1.7):
             self.on_level(lv)
         yield WordEvent(WORD, "hello")
         yield WordEvent(END)
 
 
-def test_engine_voice_level_events_only_while_listening(world):
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model({}), ObservedBig(Model({}), tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=True, settle_s=0, observer=tr)
+def test_the_level_and_the_words_come_only_while_listening():
+    sess, tr, seen = parts()
     voice = FakeVoice()
     eng = Engine(sess, tr, voice=voice)
-    assert voice.on_level == tr.level
+    assert voice.listening() is False
     eng.start()
-    tr.level(0.9)                                               # not listening: nothing is emitted
+    tr.level(0.9)                                               # not listening: nothing
     eng.command(E.command("ready"))
-    assert _until(seen, lambda e: e["type"] == "hello")[-1]["voice"] is True
+    assert until(seen, lambda e: e["type"] == "hello")[-1]["voice"] is True
     eng.command(E.command("listen", on=True))
+    assert voice.listening() is True
     voice.go.set()
-    got = _until(seen, lambda e: e["type"] == "word")
+    got = until(seen, lambda e: e["type"] == "word")
     assert [e["level"] for e in got if e["type"] == "level"] == [0.0, 0.4, 1.0]
-    for e in got:
-        E.validate_event(e)
     eng.close()
 
 
-def test_engine_does_not_listen_while_the_screen_is_locked(world):
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model({}), ObservedBig(Model({}), tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=True, settle_s=0, observer=tr)
+def test_when_it_cannot_listen_it_says_so():
+    sess, tr, seen = parts()
     off = ["the screen is locked"]
     eng = Engine(sess, tr, voice=FakeVoice(), screen_off=lambda: off[0])
     eng.listen(True)
     e = seen.get(timeout=1)
-    assert (e["type"], e["where"], e["message"]) == ("error", "ui:screen", "Not listening: the screen is locked")
-    assert not tr.listening and eng._voice_thread is None             # no microphone, no words, no actions
+    assert (e["type"], e["kind"], e["text"], e["sub"]) == ("reply", "problem", "I can't listen now.", "The screen is locked.")
+    assert not tr.listening and eng._voice_thread is None         # no microphone, no words, no actions
     off[0] = ""
     eng.listen(True)
     assert tr.listening and eng._voice_thread is not None
     eng.close()
+    sess, tr, seen = parts()
+    Engine(sess, tr).listen(True)
+    assert "no microphone" in seen.get(timeout=1)["text"] and not tr.listening
 
 
-def test_a_2b_left_quiet_is_warmed_up_again_when_listening_starts():
-    from fastcu.ui.engine import ObservedBig
-
-    class Big:
-        def __init__(self):
-            self.warm, self.calls = 0, 0
-
-        def warm_up(self):
-            self.warm += 1
-
-        def score(self, *a):
-            self.calls += 1
-            return {}
-    big = Big()
-    ob = ObservedBig(big, Translator(lambda e: None))
-    assert not ob.rewarm()                                    # just loaded (and warmed up): nothing
-    ob.last_t -= 60
-    assert ob.rewarm()
-    for _ in range(100):
-        if ob.rewarms:
-            break
-        time.sleep(0.01)
-    assert big.warm == 1 and len(ob.rewarms) == 1 and not ob.rewarm()
-    ob.score(None, "x")
-    assert big.calls == 1 and not ob.rewarm()
-    assert ob.keep_warm(0) is None                            # off
-    done = []
-    ob.last_t -= 100
-    t = ob.keep_warm(0.05, stopped=lambda: len(ob.rewarms) >= 2 or done)
-    t.join(2)
-    assert not t.is_alive() and big.warm >= 2                 # quiet: warmed up again, and again
+def drained(eng):
+    out = []
+    while not eng.inbox.empty():
+        e = eng.inbox.get()
+        out.append((e.kind, e.text))
+    return out
 
 
-def test_the_microphone_is_open_only_while_listening(world):
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model({}), ObservedBig(Model({}), tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=True, settle_s=0, observer=tr)
+def test_text_mode_keeps_what_is_known_until_stop():
+    sess, tr, seen = parts()
+    eng = Engine(sess, tr, voice=FakeVoice())
+    eng.command(E.command("say", text="too early"))
+    eng.listen(True)
+    eng.text()                                                    # from talking to typing: the microphone goes off, nothing is forgotten
+    assert tr.texting and not tr.listening and drained(eng) == []
+    eng.command(E.command("say", text=" open notes\n"))
+    eng.command(E.command("say", text="  "))
+    assert drained(eng) == [(TYPED, "open notes")]
+    for why in ("esc esc", "you took over"):
+        eng.stop(why, end=False)
+        assert tr.texting and eng.gate.closed and drained(eng) == [(STOP, KEEP)]
+    eng.listen(True)                                              # and back to talking
+    assert tr.listening and not tr.texting and drained(eng) == []
+    eng.stop("esc esc", end=False)                                # while listening it is over, as ever
+    assert not tr.listening and drained(eng) == [(FORGET, ""), (STOP, "")]
+    eng.text()
+    eng.command(E.command("stop"))
+    assert not tr.texting and drained(eng) == [(STOP, "")]
+    on = [e["on"] for e in list(seen.queue) if e["type"] == "typing"]
+    assert on == [True, False, True, False]
+    eng.close()
 
-    pause = threading.Event()                      # (the fake Mac's time.sleep returns at once)
+
+def test_text_mode_needs_no_microphone_and_the_page_is_told_again():
+    sess, tr, seen = parts()
+    eng = Engine(sess, tr)
+    eng.start()
+    eng.text()
+    eng.command(E.command("ready"))
+    assert [e["type"] for e in until(seen, lambda e: e["type"] == "hello" or None)][0] == "typing"
+    assert until(seen, lambda e: e["type"] == "typing")[-1]["on"]
+    eng.command(E.command("say", text="Notes"))
+    got = until(seen, over)
+    assert [e["phase"] for e in got if e["type"] == "command"] == ["start", "end"] and sess.pilot.done == ["Notes"]
+    assert not any(e["type"] == "word" for e in got) and [e["asked"] for e in sess.story] == ["Notes"]
+    eng.close()
+
+
+def test_the_microphone_is_open_only_while_listening():
+    sess, tr, _ = parts()
+
+    pause = threading.Event()
 
     class Audio:                                   # a microphone: blocks until closed
         def __init__(self):
@@ -448,7 +354,7 @@ def test_the_microphone_is_open_only_while_listening(world):
 
     class Voice:
         def __init__(self):
-            self.audio, self.open_now = Audio(), False
+            self.audio, self.listener, self.open_now = Audio(), Ear(), False
 
         def events(self):
             self.audio.opened += 1
@@ -474,6 +380,7 @@ def test_the_microphone_is_open_only_while_listening(world):
     assert until(lambda: v.open_now)
     eng.listen(False)
     assert until(lambda: not v.open_now) and until(lambda: not eng._voice_thread.is_alive())   # closed
+    assert eng.inbox.get_nowait().kind == FORGET                                      # and what was asked is over
     eng.listen(True)
     assert until(lambda: v.open_now) and v.audio.opened == 2                          # and opened again
     eng.listen(False)
@@ -481,112 +388,10 @@ def test_the_microphone_is_open_only_while_listening(world):
     eng.close()
 
 
-def test_voice_source_reports_a_level_per_block():
-    np = pytest.importorskip("numpy")
-    from fastcu.live import voice as V
-    assert V.level01(np.zeros(1280, np.float32)) == 0.0
-    assert V.level01(np.full(1280, 0.5, np.float32)) == 1.0     # -6 dBFS: above the top of the meter
-    mid = V.level01(np.full(1280, 0.0178, np.float32))          # -35 dBFS: the middle of [-55, -15]
-    assert 0.49 < mid < 0.51
-
-    class Audio:
-        def chunks(self):
-            yield np.zeros(1280, np.float32)
-            yield np.full(1280, 0.0178, np.float32)
-
-        def close(self):
-            pass
-
-    class Rec:
-        def start(self):
-            pass
-
-        def feed(self, chunk):
-            return []
-
-        def finish(self):
-            return []
-    levels = []
-    src = V.VoiceSource(Audio(), Rec())
-    assert src.on_level is None and list(V.VoiceSource(Audio(), Rec()).events()) == []   # optional: off by default
-    src.on_level = levels.append
-    list(src.events())
-    assert len(levels) == 2 and levels[0] == 0.0 and 0.49 < levels[1] < 0.51
-
-
-def test_ui_starts_in_act_unless_told_otherwise():
-    from fastcu.live import __main__ as cli
-    ap = cli.build_parser()
-    assert cli.ui_mode(ap.parse_args(["--ui"]), {"ui.mode": "act"}) == "act"            # the app acts by default
-    assert cli.ui_mode(ap.parse_args(["--ui"]), {}) == "act"
-    assert cli.ui_mode(ap.parse_args(["--ui"]), {"ui.mode": "show"}) == "act"           # no longer a setting: it always acts
-    assert cli.ui_mode(ap.parse_args(["--ui", "--execute"]), {"ui.mode": "show"}) == "act"
-    assert cli.ui_mode(ap.parse_args(["--ui", "--show-me"]), {"ui.mode": "act"}) == "show"
-    assert cli.ui_mode(ap.parse_args(["--ui", "--show-me", "--execute"]), {"ui.mode": "act"}) == "show"   # the safer one
-    # without --ui nothing changed: the REPL is a dry run unless --execute (ui.mode is not read there)
-    src = open(cli.__file__).read()
-    assert 'dry_run = (ui_mode(a, handoff.values) != "act") if a.ui else not a.execute' in src
-    assert ap.parse_args([]).execute is False and ap.parse_args(["--ui"]).ui_type_shortcut is None
-    # the shortcuts: the flags, else the settings (Settings > Shortcuts), with the settings' defaults
-    from fastcu import settings as S
-    d = S.load(None, env={"FASTCU_SETTINGS": "/nonexistent/s.toml"}).values
-    assert cli.ui_keys(ap.parse_args(["--ui"]), d) == {"shortcut": "ctrl-opt-space", "type_shortcut": "ctrl-opt-t",
-                                                       "hold": "ctrl-opt"}
-    assert cli.ui_keys(ap.parse_args(["--ui", "--ui-hold", "none"]), {**d, "ui.type_shortcut": "none"}) == {
-        "shortcut": "ctrl-opt-space", "type_shortcut": "", "hold": ""}
-    assert cli.ui_keys(ap.parse_args(["--ui", "--ui-shortcut", "cmd-shift-l"]), d)["shortcut"] == "cmd-shift-l"
-
-
-def test_import_fastcu_ui_on_linux_does_not_need_appkit():
-    import fastcu.ui.mac as M
-    assert M.parse_shortcut("ctrl-opt-space") == (49, (1 << 18) | (1 << 19))
-    import inspect
-    assert "type_shortcut" in inspect.signature(M.run).parameters      # python -m fastcu.live --ui passes it
-    assert M.shortcut_label("ctrl-opt-space") == "⌃⌥Space"
-    with pytest.raises(ValueError):
-        M.parse_shortcut("space")
-    from fastcu.live.macos import SYNTHETIC_MARK, mark
-
-    class Q:
-        kCGEventSourceUserData = 42
-        fields = {}
-
-        @classmethod
-        def CGEventSetIntegerValueField(cls, ev, f, v):
-            cls.fields[(id(ev), f)] = v
-    ev = object()
-    mark(Q, ev)
-    assert Q.fields[(id(ev), 42)] == SYNTHETIC_MARK
-
-
-# ---------------------------------------------------------------- the page in a headless browser (optional)
-
-def _playwright():
-    node = shutil.which("node")
-    if node is None:
-        return None
-    r = subprocess.run([node, "-e", "require('playwright')"], capture_output=True, cwd="/")
-    return node if r.returncode == 0 else None
-
-
-@pytest.mark.skipif(_playwright() is None, reason="node with the playwright package is not installed")
-def test_hud_pages_in_a_headless_browser():
-    r = subprocess.run([_playwright(), os.path.join(os.path.dirname(__file__), "ui_dom_check.js"), HUD],
-                       capture_output=True, text=True, timeout=240, cwd="/")
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert "ALL OK" in r.stdout
-
-
-def test_a_flushing_stop_lets_the_last_words_through_before_listening_goes_off(world):
+def test_a_flushing_stop_lets_the_last_words_through_before_listening_goes_off():
     """The hold keys let go (fastcu.ui.mac.HoldToTalk): the command ends there. The words the recogniser still
     held come through, then the end, then listening goes off; a plain listen(False) drops them."""
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model({}), ObservedBig(Model({}), tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=True, settle_s=0, observer=tr)
+    sess, tr, _ = parts()
     pause = threading.Event()
 
     class Audio:
@@ -597,7 +402,7 @@ def test_a_flushing_stop_lets_the_last_words_through_before_listening_goes_off(w
 
     class Voice:                                   # holds its last word until the microphone closes
         def __init__(self):
-            self.audio, self.said = Audio(), False
+            self.audio, self.listener, self.said = Audio(), Ear(), False
 
         def events(self):
             if not self.said:
@@ -642,16 +447,10 @@ def test_a_flushing_stop_lets_the_last_words_through_before_listening_goes_off(w
     eng.close()
 
 
-def test_the_microphone_opens_when_the_hold_keys_go_down_and_nothing_is_heard_until_the_hold(world):
+def test_the_microphone_opens_when_the_hold_keys_go_down_and_nothing_is_heard_until_the_hold():
     """The microphone takes about 0.2 s to open: it opens while the hold waits to see whether a shortcut
     follows (prime), nothing it hears is passed on, and a shortcut closes it again (unprime) with nothing kept."""
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model({}), ObservedBig(Model({}), tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=True, settle_s=0, observer=tr)
+    sess, tr, _ = parts()
     pause = threading.Event()
 
     class Audio:
@@ -660,21 +459,9 @@ def test_the_microphone_opens_when_the_hold_keys_go_down_and_nothing_is_heard_un
         def close(self):
             self.closed = True
 
-    class Listener:
-        begun = 0
-
-        def begin(self):
-            self.begun += 1
-
-    class Recordings:
-        dropped = 0
-
-        def drop(self):
-            self.dropped += 1
-
     class Voice:
         def __init__(self):
-            self.audio, self.listener, self.recordings, self.opened, self.said = Audio(), Listener(), Recordings(), 0, []
+            self.audio, self.listener, self.opened, self.said = Audio(), Ear(), 0, []
 
         def events(self):
             self.opened += 1
@@ -713,7 +500,6 @@ def test_the_microphone_opens_when_the_hold_keys_go_down_and_nothing_is_heard_un
     assert tr.listening and not v.audio.closed
     eng.listen(False, flush=True)
     assert until(lambda: not tr.listening) and until(lambda: not eng._voice_thread.is_alive())
-    assert v.recordings.dropped == 0
     # the keys go down and a shortcut follows: the microphone closes again, nothing was heard or kept
     n = len(got)
     v.said = []
@@ -722,21 +508,14 @@ def test_the_microphone_opens_when_the_hold_keys_go_down_and_nothing_is_heard_un
     v.said.append("noise")
     pause.wait(0.03)
     eng.unprime()
-    assert v.audio.closed and v.recordings.dropped == 1 and not tr.listening
+    assert v.audio.closed and not tr.listening
     assert until(lambda: not eng._voice_thread.is_alive()) and len(got) == n
     eng.close()
 
 
-def test_a_hold_right_after_a_release_is_not_lost_and_a_hold_starts_on_the_first_block(world):
-    """Owner, 2026-12-15: "if i let go of control option after im done speaking, sometimes it doesnt take the
-    action". The microphone was still closing when the next hold began: the voice thread opens it again itself."""
-    from fastcu.live.policy_whenbig import WhenbigPolicy, load_settings
-    seen = queue.Queue()
-    tr = Translator(seen.put)
-    st = load_settings("balanced", "95", fast_path=True, pair="v2", live_text=True, text_start="hold")
-    pol = WhenbigPolicy(Model({}), ObservedBig(Model({}), tr), st)
-    sess = Session(pol, Capturer(ax.MacReader(), app_scanner=lambda: world.installed), H.Hands(MacOps(ax.MacReader())),
-                   trace=TR.Trace(None), out=lambda s: None, dry_run=True, settle_s=0, observer=tr)
+def test_a_hold_right_after_a_release_is_not_lost_and_a_hold_starts_on_the_first_block():
+    """The microphone was still closing when the next hold began: the voice thread opens it again itself."""
+    sess, tr, _ = parts()
     pause = threading.Event()
     slow = threading.Event()                       # closing the microphone takes a while
 
@@ -746,15 +525,9 @@ def test_a_hold_right_after_a_release_is_not_lost_and_a_hold_starts_on_the_first
         def close(self):
             self.closed = True
 
-    class Listener:
-        begun = 0
-
-        def begin(self):
-            self.begun += 1
-
     class Voice:
         def __init__(self):
-            self.audio, self.listener, self.opened = Audio(), Listener(), 0
+            self.audio, self.listener, self.opened = Audio(), Ear(), 0
 
         def events(self):
             self.opened += 1
@@ -784,10 +557,35 @@ def test_a_hold_right_after_a_release_is_not_lost_and_a_hold_starts_on_the_first
     assert tr.listening and v.listener.begun == 2
     assert until(lambda: v.opened == 2) and until(lambda: [e.text for e in got if e.kind == WORD] == ["word1", "word2"])
     # the close of the first opening clears the listener's hold (Listener.close): the reopening sets it again,
-    # or a pause would end the second command (owner's Mac, 2026-12-15: lines split at pauses inside a hold)
+    # or a pause would end the second command
     assert v.listener.begun == 3
     assert tr.listening
     eng.listen(False, flush=True)
     assert until(lambda: not tr.listening) and until(lambda: not eng._voice_thread.is_alive())
     assert [e.kind for e in got].count(END) == 2   # each command got its end
     eng.close()
+
+
+# ---------------------------------------------------------------- the start options and the pages' files
+
+def test_how_the_app_is_started(monkeypatch):
+    import opendive.__main__ as M
+    from fastcu import settings as S
+    from fastcu.live import __main__ as cli
+    seen = []
+    ap = cli.build_parser()
+    d = S.load(None, env={"FASTCU_SETTINGS": "/nonexistent/s.toml"}).values
+    assert cli.shortcuts(ap.parse_args(["--ui"]), d) == {"shortcut": "ctrl-opt-space", "hold": "ctrl-opt", "text": "ctrl-opt-t"}
+    assert cli.shortcuts(ap.parse_args(["--ui", "--ui-hold", "none"]), d)["hold"] == ""
+    assert cli.shortcuts(ap.parse_args(["--ui", "--ui-shortcut", "cmd-shift-l"]), d)["shortcut"] == "cmd-shift-l"
+    monkeypatch.setattr(M, "main", lambda argv, **kw: seen.append(argv) or 0)
+    assert M.run([]) == 0 and M.run(["--no-voice"]) == 0
+    assert "--ui" in seen[0] and "--voice" in seen[0] and "--ui" in seen[1] and "--voice" not in seen[1]
+
+
+def test_the_pages_load_nothing_from_elsewhere():
+    for name in ("index.html", "ring.html"):
+        html = open(os.path.join(HUD, name), encoding="utf-8").read()
+        assert "connect-src 'none'" in html and "style-src 'self'" in html and "<style" not in html and " style=" not in html
+        for f in re.findall(r'(?:src|href)="([^"]+)"', html):
+            assert os.path.isfile(os.path.join(HUD, f)), f

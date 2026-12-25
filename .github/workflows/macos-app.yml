@@ -1,6 +1,6 @@
 # Build OpenDive.app on GitHub's Apple Silicon runners (packaging/macos/README.md, "Releasing from CI").
 # Without the signing secrets it builds an ad-hoc signed app (a check that the build works). With them it
-# signs with Developer ID, notarizes, checks a clean install from the DMG itself (HF_TOKEN), and puts the DMG
+# signs with Developer ID, notarizes, checks the app from the DMG itself, and puts the DMG
 # on a DRAFT release: v<version> for a v* tag, v<version>-build<run> when started by hand. Nothing is
 # published: a person publishes a draft on GitHub.
 name: macOS app
@@ -16,10 +16,9 @@ permissions:
 jobs:
   app:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 45
     env:
       HAS_SIGNING: ${{ secrets.MACOS_CERT_P12 != '' && secrets.NOTARY_KEY != '' }}
-      HAS_HF: ${{ secrets.HF_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,13 +62,9 @@ jobs:
           packaging/macos/build.sh
           packaging/macos/make_dmg.sh
 
-      - name: Clean install from the DMG (fresh download, every model file read)
-        # without an HF_TOKEN secret (the public repo, weights public) it downloads as any user would
+      - name: The app from the DMG starts
         if: env.HAS_SIGNING == 'true'
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          [ -n "$HF_TOKEN" ] || unset HF_TOKEN
           DMG="$(ls dist/OpenDive-*.dmg)"
           MNT="$RUNNER_TEMP/dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
@@ -77,9 +72,6 @@ jobs:
           hdiutil detach "$MNT"
           spctl --assess --type execute --verbose "$RUNNER_TEMP/OpenDive.app"
           "$RUNNER_TEMP/OpenDive.app/Contents/MacOS/OpenDive" --help > /dev/null
-          "$RUNNER_TEMP/OpenDive.app/Contents/Resources/python/bin/python3" -I packaging/macos/clean_install_check.py \
-            "$RUNNER_TEMP/clean" --light --small-device cpu
-          rm -rf "$RUNNER_TEMP/clean"
 
       - uses: actions/upload-artifact@v4
         with:

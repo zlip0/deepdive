@@ -51,7 +51,6 @@ step "Packages (requirements-app.txt)"
   --no-compile -q -r "$PACKAGING/requirements-app.txt"
 "$PY" -m pip freeze --disable-pip-version-check > "$RES/app/BUILD-REQUIREMENTS.txt"
 "$PY" -m pip uninstall --disable-pip-version-check -y -q pip setuptools wheel 2>/dev/null || true
-rm -rf "$SITE"/torch/include "$SITE"/torch/share/cmake          # C++ headers for building extensions: 65 MB
 find "$SITE" -name '__pycache__' -type d -prune -exec rm -rf {} +
 
 step "OpenDive itself"
@@ -85,14 +84,13 @@ else
 fi
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-step "Smoke test: the bundled Python imports OpenDive and its models' libraries"
-OPENDIVE_SMOKE=1 "$PY" -I -c '
+step "Smoke test: the bundled Python imports OpenDive and what it needs"
+"$PY" -I -c '
 import sys; sys.path.insert(0, sys.argv[1])
-import opendive, opendive.app, fastcu.live.__main__, fastcu.models.d1_2b, fastcu.posttrain.model, fastcu.live.voice
-import torch, torchvision, PIL, transformers, sentence_transformers, sounddevice, soundfile, AppKit, Quartz, WebKit
-from transformers import MoonshineStreamingForConditionalGeneration   # Earlybird: fails if torchvision and torch disagree
-torchvision.ops.nms
-print("ok: OpenDive", opendive.__version__, "| torch", torch.__version__, "| mps", torch.backends.mps.is_available())
+import opendive, opendive.app, opendive.permissions_window
+import fastcu.live.__main__, fastcu.live.sight, fastcu.live.scribe, fastcu.live.voice, fastcu.ui.engine, fastcu.ui.mac, fastcu.ui.prefs
+import numpy, PIL.Image, sounddevice, certifi, AppKit, Quartz, WebKit, AVFoundation, ApplicationServices
+print("ok: OpenDive", opendive.__version__)
 ' "$RES/app"
 
 if [[ "${OPENDIVE_SKIP_SIGN:-}" != 1 ]]; then

@@ -2,11 +2,8 @@
 
 The same OpenDive as `python -m opendive` in a terminal, with what an app needs on top:
 
-- the models, traces and anything else OpenDive writes go to ~/Library/Application Support/OpenDive
-  (the working folder, and $FASTCU_HOME for the weight files), never into the signed bundle;
+- what it writes (the session logs) goes to ~/Library/Application Support/OpenDive, never into the signed bundle;
 - its output goes to ~/Library/Logs/OpenDive/opendive.log (Console.app shows it too);
-- the first start downloads every model in a "Setting up OpenDive" window with progress
-  (opendive/setup_window.py), before the interface starts;
 - while a permission it needs is missing, a window says which and opens System Settings at the right
   place (opendive/permissions_window.py); it goes on by itself once they are on;
 - if OpenDive cannot start, a dialog says why in one line (Show Log opens the details).
@@ -24,12 +21,14 @@ import os
 import sys
 import traceback
 
+from fastcu.live.__main__ import NEEDS_ACCESSIBILITY
+
 APP_NAME = "OpenDive"
 LOG_MAX_BYTES = 5 * 1024 * 1024
 
 
 def data_dir(env=None) -> str:
-    """Where OpenDive keeps its models and traces: $FASTCU_HOME, else ~/Library/Application Support/OpenDive."""
+    """Where OpenDive keeps its session logs: $FASTCU_HOME, else ~/Library/Application Support/OpenDive."""
     env = os.environ if env is None else env
     if env.get("FASTCU_HOME"):
         return os.path.expanduser(env["FASTCU_HOME"])
@@ -75,17 +74,10 @@ class TailLog(io.TextIOBase):
         return list(self._tail) + ([self._partial] if self._partial.strip() else [])
 
 
-NEEDS_ACCESSIBILITY = "Accessibility permission is missing"
-
-
 def why_not_started(tail: list[str]) -> str:
     """The dialog text when OpenDive stopped at start: one short line, never the log itself
     (the dialog's Show Log button opens that)."""
     text = "\n".join(tail)
-    if "cannot fetch the models" in text or "cannot fetch the slot filler" in text:
-        return "Couldn't download the models. Check your connection, or sign in with `hf auth login` in Terminal."
-    if "cannot load the models" in text:
-        return "Couldn't load the models. Try opening OpenDive again."
     if NEEDS_ACCESSIBILITY in text:
         return ("OpenDive needs Accessibility to click and type for you. If it's already on in System Settings, "
                 "turn it off and on again.")
@@ -134,39 +126,18 @@ def permissions_ok(args: list[str]) -> bool:
     return ok
 
 
-def first_start(home: str) -> bool:
-    """Make sure every model is downloaded, in the setup window when something is missing.
-    False when the person quit there. OPENDIVE_SETUP_DEMO=1: the window with simulated progress, then quit."""
-    from opendive import setup as S
-    items = S.plan(home)
-    demo = bool(os.environ.get("OPENDIVE_SETUP_DEMO"))
-    if S.is_ready(home, items) and not demo:
-        return True
-    try:
-        from opendive import setup_window
-    except Exception:  # noqa: BLE001  (no AppKit: let `opendive` fetch the models itself, as from a terminal)
-        traceback.print_exc()
-        return True
-    ok = setup_window.run(items, home)
-    print(f"setup window: {'ready' if ok else 'quit'}", file=sys.stderr)
-    return ok and not demo
-
-
 def prepare(env=None) -> str:
     """Set up the process like the app needs it; returns the data folder (also the working folder)."""
     env = os.environ if env is None else env
     home = data_dir(env)
     os.makedirs(home, exist_ok=True)
-    env["FASTCU_HOME"] = home                   # fastcu.live.weights puts the weight files here
-    env["OPENDIVE_APP"] = "1"                   # permission messages name OpenDive, not a terminal
-    env.setdefault("TOKENIZERS_PARALLELISM", "false")
     if "SSL_CERT_FILE" not in env:              # the bundled Python's OpenSSL with an up-to-date CA list
         try:
             import certifi  # noqa: PLC0415
             env["SSL_CERT_FILE"] = certifi.where()
         except Exception:  # noqa: BLE001
             pass
-    os.chdir(home)                              # relative model paths (runs/..., live_traces/) resolve here
+    os.chdir(home)                              # live_traces/ is made here
     return home
 
 
@@ -190,9 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if not permissions_ok(args):
                 return 0                                  # the person quit in the permissions window
-            if not first_start(home):
-                return 0                                  # the person quit in the setup window
-        except Exception:  # noqa: BLE001  (opendive then fetches the models itself, as from a terminal)
+        except Exception:  # noqa: BLE001
             traceback.print_exc()
 
     from opendive.__main__ import run

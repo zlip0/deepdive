@@ -1,15 +1,10 @@
-/* OpenDive HUD v4, "Frosted": one frosted capsule (a small level meter and a single line of large, clear text),
-   a frosted confirmation card above it when one is needed, and the target ring on the screen.
-   No external fonts, images or libraries.
-   What makes it stand out on ANY backdrop, after Apple's frosted panels (popovers, Spotlight, banners): the
-   material is a tone away from the page (light: a light grey, never white; dark: a lifted charcoal, never black),
-   a hairline edge outside and a light rim inside, and a deep two-layer shadow. The Mac shell puts the system's
-   frosted material behind the transparent web view, one piece per surface; the page draws the edge, the rim, the
-   shadow and the content. In a browser the backdrop-filter below imitates the material. */
+/* The capsule, the bubble, the card and the target ring. No external fonts, images or libraries.
+   To stand out on any backdrop, the material is a tone away from the page (light: a light grey; dark: a lifted charcoal), with
+   a hairline edge, a light rim and a deep shadow. On the Mac the system's frosted material is behind the capsule and the card,
+   and the page draws the rest. */
 
 :root {
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Inter, system-ui, sans-serif;
-  --mono: ui-monospace, "SF Mono", Menlo, "JetBrains Mono", monospace;
   --accent: #0a7aff;
   --accent-text: #0062e0;                /* accent as TEXT on the material: darker, readable on any backdrop */
   --accent-soft: rgba(10, 122, 255, 0.16);
@@ -20,7 +15,6 @@
   --secondary: rgba(0, 0, 0, 0.64);
   --tertiary: rgba(0, 0, 0, 0.46);
   --quaternary: rgba(0, 0, 0, 0.18);
-  --fill: rgba(0, 0, 0, 0.06);
   --fill-strong: rgba(0, 0, 0, 0.1);
   --separator: rgba(0, 0, 0, 0.1);
   --glass: rgba(232, 232, 238, 0.86);
@@ -30,11 +24,8 @@
   --rim: rgba(255, 255, 255, 0.55);
   --rim-top: rgba(255, 255, 255, 0.95);
   --shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.14), 0 10px 28px rgba(0, 0, 0, 0.24), 0 28px 70px rgba(0, 0, 0, 0.2);
-  --button: rgba(255, 255, 255, 0.7);
-  --material: var(--glass);              /* names the replay page (demo.css) uses */
-  --material-solid: var(--glass-solid);
   --edge: rgba(0, 0, 0, 0.3);
-  --highlight: rgba(255, 255, 255, 0.7);
+  --lift: 0 3px 10px rgba(0, 0, 0, 0.2);    /* the drop shadow on the Mac: small enough for the window's margins (12, 14 below) */
   --ease: cubic-bezier(0.22, 0.9, 0.3, 1);
   --spring: cubic-bezier(0.3, 1.36, 0.5, 1);
   --cap-w: 460px;
@@ -44,7 +35,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not(.light) {
+  :root {
     --accent: #2f95ff;
     --accent-text: #74b8ff;
     --accent-soft: rgba(47, 149, 255, 0.26);
@@ -54,7 +45,6 @@
     --secondary: rgba(255, 255, 255, 0.72);
     --tertiary: rgba(255, 255, 255, 0.5);
     --quaternary: rgba(255, 255, 255, 0.22);
-    --fill: rgba(255, 255, 255, 0.1);
     --fill-strong: rgba(255, 255, 255, 0.16);
     --separator: rgba(255, 255, 255, 0.12);
     --glass: rgba(44, 44, 50, 0.88);
@@ -64,38 +54,10 @@
     --rim: rgba(255, 255, 255, 0.16);
     --rim-top: rgba(255, 255, 255, 0.34);
     --shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.85), 0 1px 3px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5), 0 30px 76px rgba(0, 0, 0, 0.42);
-    --button: rgba(255, 255, 255, 0.16);
     --edge: rgba(0, 0, 0, 0.85);
-    --highlight: rgba(255, 255, 255, 0.14);
+    --lift: 0 3px 10px rgba(0, 0, 0, 0.4);
   }
 }
-:root.dark {
-  --accent: #2f95ff;
-  --accent-text: #74b8ff;
-  --accent-soft: rgba(47, 149, 255, 0.26);
-  --accent-line: rgba(47, 149, 255, 0.8);
-  --warn: #ff9f0a;
-  --label: rgba(255, 255, 255, 0.97);
-  --secondary: rgba(255, 255, 255, 0.72);
-  --tertiary: rgba(255, 255, 255, 0.5);
-  --quaternary: rgba(255, 255, 255, 0.22);
-  --fill: rgba(255, 255, 255, 0.1);
-  --fill-strong: rgba(255, 255, 255, 0.16);
-  --separator: rgba(255, 255, 255, 0.12);
-  --glass: rgba(44, 44, 50, 0.88);
-  --glass-solid: rgb(44, 44, 50);
-  --veil: rgba(40, 40, 46, 0.72);
-  --sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.02) 46%, rgba(255, 255, 255, 0) 100%);
-  --rim: rgba(255, 255, 255, 0.16);
-  --rim-top: rgba(255, 255, 255, 0.34);
-  --shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.85), 0 1px 3px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.5), 0 30px 76px rgba(0, 0, 0, 0.42);
-  --button: rgba(255, 255, 255, 0.16);
-  --edge: rgba(0, 0, 0, 0.85);
-  --highlight: rgba(255, 255, 255, 0.14);
-}
-
-/* a still frame (the replay's seek, screenshots): every transition and animation is at its end */
-.instant, .instant * { transition: none !important; animation-duration: 0s !important; animation-delay: 0s !important; }
 
 /* The Mac pages (their CSP allows no inline style, so their page rules are here).
    index.html: a transparent panel; the capsule sits at its bottom edge, the card grows upwards.
@@ -107,7 +69,7 @@ html.fc-native, html.fc-native body, html.fc-ringpage, html.fc-ringpage body {
   overflow: hidden;
 }
 html.fc-native body { display: flex; align-items: flex-end; justify-content: center; }
-html.fc-native #fastcu-hud { padding: 0 0 2px; }
+html.fc-native #fastcu-hud { padding: 0 0 14px; }        /* room for the shadow below the capsule */
 html.fc-ringpage, html.fc-ringpage body { width: 100%; }
 
 /* ------------------------------------------------------------------ the stack: card above the capsule */
@@ -135,20 +97,17 @@ html.fc-ringpage, html.fc-ringpage body { width: 100%; }
   backdrop-filter: blur(34px) saturate(190%);
   box-shadow: var(--shadow), inset 0 0 0 1px var(--rim), inset 0 1.5px 0.5px -0.5px var(--rim-top);
 }
-/* the Mac shell: the system's frosted material (blur) is behind these shapes and the window draws the drop
-   shadow from their outline. The page tints the material to its tone (--veil) and draws the hairline edge and
-   the rim. html.fc-pageshadow: the page draws the drop shadow too (the shell then leaves room around). */
+/* the Mac shell: the system's frosted material (blur) is behind these shapes. The page tints the material to its
+   tone (--veil) and draws the hairline edge, the rim and the drop shadow, which so moves with its shape (the window's own
+   shadow would not). */
 .fc-native .fc-surface {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   background: var(--sheen), var(--veil);
-  box-shadow: 0 0 0 0.5px var(--edge), inset 0 0 0 1px var(--rim), inset 0 1.5px 0.5px -0.5px var(--rim-top);
-}
-.fc-native.fc-pageshadow .fc-surface {
-  box-shadow: var(--shadow), inset 0 0 0 1px var(--rim), inset 0 1.5px 0.5px -0.5px var(--rim-top);
+  box-shadow: 0 0 0 0.5px var(--edge), var(--lift), inset 0 0 0 1px var(--rim), inset 0 1.5px 0.5px -0.5px var(--rim-top);
 }
 
-/* No transparent web view (the Mac shell found no way to clear WebKit's background, or ?opaque=1): the page
+/* No transparent web view (the Mac shell found no way to clear WebKit's background): the page
    is one solid, rounded panel (the shell rounds the window's corners) and draws its own material; the card
    and the capsule are two rows of it, parted by a hairline. */
 html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
@@ -158,7 +117,8 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
   background: transparent;
   box-shadow: none;
 }
-.fc-opaque .fc-card-wrap { padding-bottom: 0; }
+.fc-opaque .fc-card-wrap, .fc-opaque .fc-bubble-wrap { padding: 0; }
+.fc-opaque.fc-native .fc-bubble.fc-surface { width: 100%; border-radius: 0; background: transparent; box-shadow: 0 0.5px 0 var(--separator); }
 .fc-opaque .fc-card { border-radius: 0; box-shadow: 0 0.5px 0 var(--separator); }
 .fc-opaque .fc-ring-layer { display: none; }
 
@@ -177,11 +137,11 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
   transition: opacity 220ms var(--ease), transform 420ms var(--spring), box-shadow 160ms ease;
   pointer-events: none;
 }
-.fc-hud[data-visible="true"] .fc-cap { opacity: 1; transform: none; pointer-events: auto; }
+.fc-hud[data-visible="true"][data-capsule="true"] .fc-cap { opacity: 1; transform: none; pointer-events: auto; }
 
-/* ---- the level meter (the element keeps its old class name): four small bars in the text's colour. They
-   follow the voice while listening, run a slow wave while the model thinks, become a caret while text is typed
-   and a still mark otherwise. No colour of their own except the accent for typing / asking and the warning. */
+/* ---- the level meter: four small bars in the text's colour. They
+   follow the voice while listening, run a slow wave while the model thinks, and are
+   a still mark otherwise. No colour of their own except the accent for asking and the warning. */
 .fc-orb {
   --lvl: 0;
   flex: none;
@@ -233,21 +193,15 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 .fc-orb.fire i { animation: fc-fire 360ms var(--ease) 1; }
 @keyframes fc-fire { 0% { transform: scaleY(0.3); } 40% { transform: scaleY(0.95); } 100% { transform: scaleY(0.3); } }
 
-/* typing: one bar is the caret, the others step back */
-.fc-cap[data-state="typing"] .fc-orb { color: var(--accent-text); }
-.fc-cap[data-state="typing"] .fc-orb i { animation: none; opacity: 0; }
-.fc-cap[data-state="typing"] .fc-orb i:nth-child(2) { opacity: 1; transform: scaleY(0.9); animation: fc-caret 1.1s ease-in-out infinite; }
-@keyframes fc-caret { 0%, 45% { opacity: 1; } 70% { opacity: 0.3; } 100% { opacity: 1; } }
-
-/* waiting for the person: still, in the accent; stopped / handed off: still and quiet; a warning: its colour */
+/* waiting for the person: still, in the accent; stopped: still and quiet; a warning: its colour */
 .fc-cap[data-state="confirming"] .fc-orb { color: var(--accent-text); }
 .fc-cap[data-state="confirming"] .fc-orb i { animation: none; transform: scaleY(0.5); }
-.fc-cap[data-state="handed_off"] .fc-orb, .fc-cap[data-state="stopped"] .fc-orb { color: var(--secondary); }
+.fc-cap[data-state="stopped"] .fc-orb { color: var(--secondary); }
 .fc-cap[data-state="stopped"] .fc-orb i { animation: none; transform: scaleY(0.22); }
 .fc-cap[data-tone="warn"] .fc-orb { color: var(--warn); }
 .fc-cap[data-tone="warn"] .fc-orb i { animation: none; transform: scaleY(0.5); }
 
-/* ---- the line: caption | one-line message | text field (one at a time, cross-faded). Large and clear. */
+/* ---- the line: caption | one-line message (one at a time, cross-faded). Large and clear. */
 .fc-line {
   --ml: 0px;
   --mr: 0px;
@@ -255,7 +209,7 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
   flex: 1 1 auto;
   min-width: 0;
   height: 100%;
-  margin-left: -4px;                     /* 4 pt of room for the first word's glow */
+  margin-left: -4px;
   overflow: hidden;
   font-size: 17px;
   font-weight: 590;
@@ -266,14 +220,12 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 }
 .fc-line.overflow { --ml: 36px; }
 .fc-cap:hover .fc-line, .fc-cap:focus-within .fc-line { --mr: 38px; }
-.fc-cap[data-line="input"] .fc-line { --mr: 0px; --ml: 0px; }
 .fc-line > * { position: absolute; left: 4px; top: 0; height: 100%; white-space: nowrap; transition: opacity 180ms ease; }
 
 .fc-words { color: var(--label); opacity: 0; transition: transform 300ms var(--ease), opacity 180ms ease; will-change: transform; }
 .fc-words.fading { opacity: 0; transition: opacity 320ms ease; }
 .fc-w { display: inline-block; vertical-align: middle; line-height: 24px; margin-top: -1px; transition: color 600ms ease, text-shadow 600ms ease; animation: fc-word-in 260ms var(--ease) 1; }
 .fc-w + .fc-w { margin-left: 0.3em; }
-.fc-w.hit { color: var(--accent-text); transition-duration: 120ms; }
 @keyframes fc-word-in { from { opacity: 0; transform: translateY(5px); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
 
 .fc-ph { color: var(--secondary); font-weight: 500; opacity: 0; }
@@ -283,40 +235,11 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 .fc-msg .main.more { font-weight: 500; }
 .fc-msg.swap { animation: fc-msg-in 240ms var(--ease) 1; }
 @keyframes fc-msg-in { from { opacity: 0; transform: translateY(5px); filter: blur(3px); } to { opacity: 1; transform: none; filter: none; } }
-.fc-input {
-  right: 0;
-  width: calc(100% - 4px);
-  border: 0;
-  outline: 0;
-  padding: 0;
-  margin: 0;
-  background: transparent;
-  font: inherit;
-  letter-spacing: inherit;
-  color: var(--label);
-  caret-color: var(--accent);
-  opacity: 0;
-  pointer-events: none;
-  -webkit-user-select: text;
-  user-select: text;
-}
-.fc-input::placeholder { color: var(--secondary); font-weight: 400; }
-
 .fc-cap[data-line="caption"] .fc-words { opacity: 1; }
 .fc-cap[data-line="caption"] .fc-words.fading { opacity: 0; }
 .fc-cap[data-line="placeholder"] .fc-ph { opacity: 1; }
 .fc-cap[data-line="message"] .fc-msg { opacity: 1; }
-.fc-cap[data-line="input"] .fc-input { opacity: 1; pointer-events: auto; cursor: text; }
-.fc-cap[data-line="input"] { cursor: text; }
-/* the field has the keyboard: an accent edge says so (inset: it stays inside the glass) */
-.fc-cap[data-line="input"].fc-surface { box-shadow: var(--shadow), inset 0 0 0 1.5px var(--accent-line); }
-/* in the Mac shell the window draws the drop shadow: a page shadow here would be cut off at the window's edge
-   and show as a grey frame around the capsule (seen on the real screen 12-15) */
-.fc-native .fc-cap[data-line="input"].fc-surface { box-shadow: 0 0 0 0.5px var(--edge), inset 0 0 0 1.5px var(--accent-line); }
-.fc-native.fc-pageshadow .fc-cap[data-line="input"].fc-surface { box-shadow: var(--shadow), inset 0 0 0 1.5px var(--accent-line); }
-.fc-opaque .fc-cap[data-line="input"].fc-surface { box-shadow: inset 0 0 0 1.5px var(--accent-line); }
-
-/* ---- the tag (one slot): "Show me" in the dry-run mode, "Online" while the online agent works */
+/* ---- the tag (one slot): "Show me" in the dry-run mode, the reasoning model's name while it works */
 .fc-tag {
   flex: none;
   height: 24px;
@@ -333,7 +256,35 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 .fc-tag[hidden] { display: none; }
 .fc-tag.online { color: var(--accent-text); background: var(--accent-soft); }
 .fc-cap:hover .fc-tag, .fc-cap:focus-within .fc-tag { opacity: 0; }
-.fc-cap[data-line="input"] .fc-tag { opacity: 1; }
+
+/* ---- text mode: a text box in the line's place, and Stop always there */
+.fc-input {
+  display: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 148px;                     /* five lines, then it scrolls */
+  height: var(--cap-h);
+  margin: 0 0 0 -2px;
+  padding: 14px 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: var(--label);
+  caret-color: var(--accent);
+  font: 510 17px/24px var(--font);
+  letter-spacing: -0.012em;
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+}
+.fc-input::placeholder { color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc-cap[data-line="message"] .fc-input::placeholder { color: var(--label); }
+.fc-cap.typing { height: auto; min-height: var(--cap-h); padding-right: 11px; }
+.fc-cap.typing .fc-line { display: none; }
+.fc-cap.typing .fc-input { display: block; }
+.fc-cap.typing .fc-tag { opacity: 1; }
+.fc-cap.typing .fc-stop { position: static; flex: none; margin: 0; opacity: 1; transform: none; }
 
 /* ---- stop: only on hover (or keyboard focus), over the right end; nothing moves */
 .fc-stop {
@@ -360,7 +311,34 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 .fc-stop:hover { background: var(--quaternary); }
 .fc-stop:active { transform: scale(0.92); }
 .fc-stop:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
-.fc-cap[data-line="input"] .fc-stop { display: none; }
+
+/* ------------------------------------------------------------------ the bubble: what OpenDive says */
+
+.fc-bubble-wrap { display: none; padding: 14px 0 10px; }
+.fc-bubble-wrap.open, .fc-bubble-wrap.closing { display: flex; justify-content: center; }
+.fc-bubble {
+  max-width: 100%;
+  max-height: 236px;
+  overflow-y: auto;
+  padding: 13px 20px 14px;
+  border-radius: 24px;
+  transform-origin: 50% 100%;
+  cursor: pointer;
+}
+/* it draws its own material, nearly solid: it can then move and fade as one, and is readable over anything */
+.fc-native .fc-bubble.fc-surface {
+  background: var(--sheen), var(--glass-solid);
+}
+.fc-bubble .say { font-size: 16px; line-height: 23px; font-weight: 510; letter-spacing: -0.01em; white-space: pre-line; overflow-wrap: anywhere; text-wrap: pretty; }
+.fc-bubble .sub { margin-top: 3px; font-size: 13.5px; line-height: 19px; color: var(--secondary); white-space: pre-line; overflow-wrap: anywhere; }
+.fc-bubble[data-kind="question"] .say { font-weight: 600; }
+.fc-bubble[data-kind="problem"] .say::before { content: "!"; display: inline-block; width: 18px; height: 18px; margin-right: 9px; border-radius: 50%; font-size: 12.5px; font-weight: 700; line-height: 18px; text-align: center; vertical-align: 1.5px; color: #fff; background: var(--warn); }
+.fc-bubble-wrap.open .fc-bubble { animation: fc-bubble-in 460ms var(--spring) 40ms 1 both; }
+.fc-bubble-wrap.open .fc-bubble > * { animation: fc-say-in 320ms var(--ease) 170ms 1 both; }
+.fc-bubble-wrap.open .fc-bubble > .sub { animation-delay: 240ms; }
+.fc-bubble-wrap.closing .fc-bubble { opacity: 0; transform: translateY(8px) scale(0.96); transition: opacity 200ms ease, transform 240ms var(--ease); }
+@keyframes fc-bubble-in { from { opacity: 0; transform: translateY(22px) scale(0.82); } to { opacity: 1; transform: none; } }
+@keyframes fc-say-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* ------------------------------------------------------------------ the confirmation card */
 
@@ -376,22 +354,6 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 @keyframes fc-card-in { from { opacity: 0; transform: translateY(12px) scale(0.94); } to { opacity: 1; transform: none; } }
 .fc-card .what { font-size: 16px; line-height: 21px; font-weight: 600; letter-spacing: -0.012em; overflow-wrap: anywhere; }
 .fc-card .why { margin-top: 2px; font-size: 13.5px; line-height: 18px; color: var(--secondary); overflow-wrap: anywhere; }
-.fc-card .full {
-  margin: 10px 4px 0 0;
-  padding: 9px 11px;
-  border-radius: 12px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  line-height: 18px;
-  color: var(--label);
-  background: var(--fill);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 96px;
-  overflow-y: auto;
-  -webkit-user-select: text;
-  user-select: text;
-}
 .fc-card .actions { margin-top: 14px; display: flex; justify-content: flex-end; gap: 8px; }
 .fc-card button {
   height: 32px;
@@ -478,7 +440,7 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 1ms !important; }
-  .fc-cap, .fc-ring, .fc-ring.off, .fc-card-wrap.closing .fc-card { transform: none; }
+  .fc-cap, .fc-ring, .fc-ring.off, .fc-card-wrap.closing .fc-card, .fc-bubble-wrap.closing .fc-bubble { transform: none; }
   .fc-orb i { transform: scaleY(0.5); }
 }
 

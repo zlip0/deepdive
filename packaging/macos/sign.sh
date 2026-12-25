@@ -27,7 +27,7 @@ else
 fi
 
 # Every Mach-O file except the main executable: extension modules, dylibs, and helper executables
-# (python3.12, torch's helpers). Executables get the entitlements too, in case one is ever started.
+# (python3.12). Executables get the entitlements too, in case one is ever started.
 LIST="$(mktemp)"
 trap 'rm -f "$LIST" "$LIST".*' EXIT
 : > "$LIST.lib"; : > "$LIST.exe"

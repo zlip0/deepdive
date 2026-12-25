@@ -1,17 +1,5 @@
-/* fastcu ring: a soft ring at the on-screen target of an action (an element with a rectangle, or the point
-   the online agent clicks).
-
-     Act       one pulse: in, a short hold while the action runs, out (about 450 ms around a quick action);
-               no label: the app reacting is the feedback
-     Show me   the ring stays a moment longer, with a small label next to the target saying what would
-               happen ("Would press Back")
-
-   Coordinates: event rect = [x, y, w, h] in screen points, top-left origin (accessibility coordinates of the
-   main display). On the Mac the ring page fills the screen the target is on at 1 CSS px = 1 point (the shell
-   translates the rectangle); the replay puts the layer inside a scaled 1440 x 900 "screen".
-
-   Mount: an element with id "fastcu-ring" (ring.html, demo.html). Events come through window.fastcu.listen
-   (hud.js), or window.fastcu.onEvent on a page without the HUD. */
+/* A soft ring at the target of an action: one pulse while it runs. With --show-me it stays a moment longer, with a small label
+   saying what would be done. The rectangle is [x, y, w, h] in this page's points (it covers the screen the target is on). */
 (function () {
   "use strict";
   var fastcu = (window.fastcu = window.fastcu || {});
@@ -27,7 +15,7 @@
   Ring.prototype.handle = function (e) {
     if (e.type === "hello") this.clear();
     else if (e.type === "action" && e.rect) this.show(e);
-    else if (e.type === "result" && e.action !== null && this.rings[e.action]) this.done(e);
+    else if (e.type === "result" && this.rings[e.action]) this.done(e);
     else if (e.type === "command" && e.phase === "end" && e.stopped) this.clear();
     else if (e.type === "state" && e.state === "stopped") this.clear();
   };
@@ -44,17 +32,15 @@
         this.layer.appendChild(d.label);
       }
     }
-    var point = e.kind === "agent";          // the agent clicks a point: a circle around it
-    var pad = point ? 2 : PAD;
-    var x = r[0] - pad, y = r[1] - pad, w = r[2] + 2 * pad, h = r[3] + 2 * pad;
+    var x = r[0] - PAD, y = r[1] - PAD, w = r[2] + 2 * PAD, h = r[3] + 2 * PAD;
     d.ring.style.left = x + "px";
     d.ring.style.top = y + "px";
     d.ring.style.width = w + "px";
     d.ring.style.height = h + "px";
-    d.ring.style.borderRadius = point ? "50%" : Math.min(11, h / 2) + "px";
+    d.ring.style.borderRadius = Math.min(11, h / 2) + "px";
     if (d.label) {
       var H = this.layer.clientHeight || window.innerHeight, W = this.layer.clientWidth || window.innerWidth;
-      d.label.textContent = e.would;
+      d.label.textContent = e.label;
       var below = y + h + 8 + 24 < H;
       d.label.style.top = (below ? y + h + 8 : y - 32) + "px";
       if (x > W * 0.6) { d.label.style.left = "auto"; d.label.style.right = Math.max(8, W - (x + w)) + "px"; }
@@ -63,7 +49,7 @@
     var ring = d.ring, label = d.label;
     function on() { if (self.rings[e.id] !== d) return; ring.classList.add("on"); if (label) label.classList.add("on"); }
     requestAnimationFrame(on);               // the next frame: the transition runs from the scaled-up start
-    later(16, on);                           // a virtual clock (the replay) may not run frames: set it anyway
+    later(16, on);                           // (a hidden page runs no frames)
     if (!show) later(MAX_ACT, function () { if (self.rings[e.id] === d) self.remove(e.id); });   // never left behind
   };
 
@@ -93,14 +79,10 @@
     var layer = document.getElementById("fastcu-ring");
     if (!layer) return;
     var ring = (fastcu.ring = new Ring(layer));
-    if (fastcu.listen) {
-      fastcu.listen(function (e) { ring.handle(e); });
-    } else {                                   // ring.html: this page has no HUD
-      fastcu.onEvent = function (e) {
-        if (typeof e === "string") e = JSON.parse(e);
-        if (e && e.v === 1) ring.handle(e);
-      };
-    }
+    fastcu.onEvent = function (e) {
+      if (typeof e === "string") e = JSON.parse(e);
+      if (e && e.v === 1) ring.handle(e);
+    };
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot); else boot();
 })();

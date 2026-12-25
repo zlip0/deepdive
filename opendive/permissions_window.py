@@ -14,9 +14,9 @@ import Foundation
 import objc
 
 from . import permissions as P
-from .setup_window import X, _app_icon, _label
 
-W = 572                      # wider than the setup window: each reason fits on one line
+W = 572                      # each reason fits on one line
+X = 112                      # the text column, right of the icon
 TW = W - X - 32
 
 ROW_H = 58
@@ -33,6 +33,35 @@ def _symbol(name: str, size: float = 20, color=None):
     if color is not None:
         v.setContentTintColor_(color)
     return v
+
+
+def _label(text: str, size: float, weight=None, color=None, wrap: bool = False):
+    f = (AppKit.NSTextField.wrappingLabelWithString_(text) if wrap else AppKit.NSTextField.labelWithString_(text))
+    font = AppKit.NSFont.systemFontOfSize_weight_(size, weight if weight is not None else AppKit.NSFontWeightRegular)
+    f.setFont_(font)
+    if color is not None:
+        f.setTextColor_(color)
+    f.setSelectable_(False)
+    return f
+
+
+def _app_icon():
+    """OpenDive's icon: the app's own inside OpenDive.app; for previews run by a bare Python, the .icns
+    found next to the code (the app bundle's Resources, or assets/icon in a checkout)."""
+    bundle = AppKit.NSBundle.mainBundle()
+    if bundle.objectForInfoDictionaryKey_("CFBundleIconFile"):
+        return AppKit.NSApp.applicationIconImage()
+    import sys
+    from pathlib import Path
+    here = Path(__file__).resolve()
+    for p in (here.parents[2] / "OpenDive.icns",                        # Contents/Resources/app/opendive
+              Path(sys.executable).resolve().parents[2] / "OpenDive.icns",  # Contents/Resources/python/bin
+              here.parents[1] / "assets" / "icon" / "OpenDive.icns"):   # a checkout
+        if p.is_file():
+            img = AppKit.NSImage.alloc().initWithContentsOfFile_(str(p))
+            if img is not None:
+                return img
+    return AppKit.NSApp.applicationIconImage()
 
 
 class OpenDivePermissionsTarget(Foundation.NSObject):

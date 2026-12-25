@@ -1,57 +1,22 @@
-"""The macOS shell of the interface (PyObjC + ctypes/Carbon). `python -m fastcu.live --ui` calls `run`.
+"""The Mac side of the interface (PyObjC, and Carbon for the hot keys): `run` starts it.
 
-    AppKit owns the main thread; the engine (fastcu.ui.engine.Engine: the session, the models) runs on a
-    worker thread. Events cross through a thread-safe queue that a 20 ms main-thread timer drains into
-    `evaluateJavaScript` of both pages (one call per page per tick; held back per page until its page has
-    finished loading); commands come back through a WKScriptMessageHandler named "fastcu".
+AppKit owns the main thread; the engine (fastcu.ui.engine.Engine) runs on a worker thread. Its events cross through a queue that
+a 20 ms timer drains into both pages; the pages' commands come back through a WKScriptMessageHandler named "fastcu".
 
-What it shows (HUD v2: the computer is the stage, the overlay is a small capsule):
-  * an accessory app (no Dock icon) with a menu-bar item: Start / Stop Listening (with the shortcut), Type a
-    Command, Act / Show me, Online hand-off, Quit. While not listening this is all there is on screen;
-  * the HUD (hud/index.html: a 340 x 40 pt capsule, a confirmation card above it when one is asked) in a
-    borderless, NON-ACTIVATING floating NSPanel at the bottom centre of the main screen, on all Spaces,
-    beside full-screen apps. The panel is ordered out while the page shows nothing (`show_panel`: the page
-    says so in its "layout" command; a non-idle state event shows it without waiting for the page), and it
-    is only as big as the capsule (plus the card). Key focus (KeyFocus): the panel can become the key
-    window only while a confirmation card is up, while its text field has the focus, or during a click into
-    it; otherwise `canBecomeKeyWindow` is false, so it never takes the keyboard from the front app. To give
-    the keyboard back it is ordered out and in again (orderOut: + orderFrontRegardless, with
-    canBecomeKeyWindow already false), never `resignKeyWindow` (AppKit: never call it directly). The app is
-    never activated;
-  * an NSVisualEffectView behind the transparent web view for the material, masked to the capsule's and the
-    card's rounded shapes (the page reports them with the "layout" command). The transparency relies on
-    the private WebKit key `drawsBackground` (guarded); without it the page draws its own solid material in
-    a rounded window ("opaque" mode: hud.css .fc-opaque) and the ring is not shown (an opaque full-screen
-    window would hide the screen). FASTCU_UI_OPAQUE=1 forces it;
-  * the ring (hud/ring.html) in a screen-sized, click-through, transparent window above normal windows and
-    below the HUD, moved to the display the target is on (accessibility frames are top-left-origin global
-    coordinates; AppKit frames bottom-left; `appkit_to_ax`, `place_ring`).
+  * The app has a menu-bar item: Start / Stop Listening, Start / Stop Text Mode, Settings, Quit. While nothing goes on, that is all there is.
+  * The capsule, the bubble and the card (hud/index.html) are in one borderless, NON-ACTIVATING panel at the bottom of the main
+    screen, as big as what the page says it shows ("layout"). It takes the keyboard only while a card is up (Return and Escape
+    answer it) and while the person writes in text mode (KeyFocus). To give the keyboard back it is ordered out and in again; `resignKeyWindow` is never called directly.
+  * The system's frosted material is behind the transparent web view, masked to the shapes of the capsule and the card. That
+    needs WebKit's private key `drawsBackground`; without it the page draws a solid material and there is no ring.
+  * The ring (hud/ring.html) is in a click-through window as big as the screen the target is on.
 
 Keys and the mouse:
-  * the start / stop shortcut (default control-option-space, `--ui-shortcut`) is a Carbon registered hot key
-    (RegisterEventHotKey through ctypes): the system CONSUMES it (it does not also reach the front app,
-    where Option-Space would type a non-breaking space), it needs no Accessibility / Input Monitoring
-    permission, and Python runs only when it is pressed. Why not an active CGEventTap: its Python callback
-    would sit in the path of every key press of the whole system (a slow callback or the GIL held by the
-    engine thread delays all typing; the system disables a slow tap, kCGEventTapDisabledByTimeout, and it
-    needs re-enabling), and it needs Input Monitoring. If the hot key cannot be registered (no Carbon, the
-    combination is taken or refused: macOS 15 refuses Option-only and Option-Shift-only hot keys) the
-    listen-only key monitor handles the shortcut and an error event says that the key then also reaches
-    the front app;
-  * Escape twice within 0.5 s stops everything (listen-only monitors: global + local);
-  * "your input takes control back": while fastcu is acting or typing, a key press or a mouse click that is
-    NOT fastcu's own stops everything (listen-only global monitor). fastcu's own events are recognised two
-    independent ways (OwnInput): the marker SYNTHETIC_MARK in kCGEventSourceUserData (field 42, set by
-    fastcu/live/macos.py on every event it posts), or, if the marker did not survive, a matching record in
-    fastcu.live.macos.POSTED (key code + flags + characters, or click location, within 0.35 s). Pointer
-    motion alone does not stop it.
-
-Pure logic (tested on Linux, tests/test_ui_mac.py): parse_shortcut, carbon_modifiers, menu_key, wants_panel,
-DoubleEsc, ShortcutGate, OwnInput, takes_control, KeyFocus, PageQueue, js_for_events, appkit_to_ax, screen_for,
-place_ring, mask_rects, normalize_command, make_transparent, CarbonHotKey (against a fake Carbon).
-
-NOTHING HERE HAS RUN ON A MAC YET: written against the AppKit / WebKit / Carbon documentation, imported
-lazily so that `import fastcu.ui` works on Linux. docs/ui.md has the checklist for the first run.
+  * the shortcuts are Carbon hot keys: the system consumes them (the front app does not get them), they need no permission, and
+    Python runs only when one is pressed. If one can't be registered, the key monitor handles it;
+  * holding the hold keys alone (Control-Option) listens while they are held (HoldToTalk); Escape twice stops everything;
+  * the person's own key press or click while OpenDive acts stops it. Its own input is recognised by a mark on each event
+    (SYNTHETIC_MARK) or by the record of what it just posted (fastcu.live.macos.POSTED).
 """
 from __future__ import annotations
 
@@ -66,54 +31,38 @@ import threading
 import time
 
 from ..live.macos import KEYCODES, MODS_HELD, POSTED, SYNTHETIC_MARK
+from ..settings import SHORTCUT, TEXT_SHORTCUT
 from . import events as E
 
 HUD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hud")
-DEFAULT_SHORTCUT = "ctrl-opt-space"
-PANEL_W, PANEL_H, BOTTOM = 484, 56, 28           # points: the 460 x 52 capsule + 12 each side, 2 above and below; the height
+PANEL_W, PANEL_H, BOTTOM = 484, 80, 16           # points: the 460 x 52 capsule + 12 each side, 14 above and below; the height
                                                   # follows the page ("layout": the card grows it upwards)
 OPAQUE_RADIUS = 26.0                              # opaque mode: the window is the capsule (its height / 2)
-GLASS_ANIM_S = 0.35                               # glass pieces follow the page's shapes (the card grows out of the capsule)
-GLASS_SPACING = 0.0                               # NSGlassEffectContainerView: pieces this close merge (0: only in motion)
-GLASS_STYLE_REGULAR = 0
-# the glass's tint by appearance, so that it can never turn against the page's text (near-black on light, near-white
-# on dark): chosen by measurement, scripts/ui_offscreen_shot.py --contrast (results/ui-mac/README.md)
-GLASS_TINT = {"light": (1.0, 1.0, 1.0, 0.0), "dark": (0.0, 0.0, 0.0, 0.0)}   # alpha 0: no tint (measured: a white
-# or black tintColor lowered the contrast; light glass is 12.9:1 or better untinted over every backdrop)
-# a veil inside each glass piece (its content view, same rounded shape). Real regular glass adapts its lightness to
-# what is behind it: on the real screen, light glass over a black window went black under black text (1.1:1) and dark
-# glass over a white window went light under white text (2.5:1). The veil keeps it on the text's side whatever is
-# behind: measured on the real screen (results/ui-mac/README.md) the worst case is 9:1 or better at these alphas.
-GLASS_VEIL = {"light": (1.0, 1.0, 1.0, 0.70), "dark": (0.0, 0.0, 0.0, 0.72)}
 EVENT_NOT_HANDLED = -9874                         # eventNotHandledErr: let the next handler see the event
-PAGE_BOTTOM_PAD = 2.0                             # index.html: #fastcu-hud { padding-bottom: 2px }
-STATUS_SYMBOL, STATUS_SYMBOL_ON = "waveform.circle", "waveform.circle.fill"   # the menu-bar item (SF Symbols)
-DEFAULT_HOLD = "ctrl-opt"                         # held alone: listening while held (push to talk); "" is off
+PAGE_BOTTOM_PAD = 14.0                            # hud.css: #fastcu-hud { padding-bottom: 14px }, room for the shadows
+STATUS_SYMBOL = "waveform.circle"                  # the menu-bar item when the bird's picture is missing
 HOLD_DELAY_S = 0.15                               # held this long with no other key: a hold, not a shortcut
 HOLD_TAIL_S = 0.15                                # the microphone stays open this long after the keys are let go
 MENU_SHORTCUT = "ctrl-opt-comma"                  # the menu at the pointer: reachable when the menu-bar item is hidden
                                                   # (a full menu bar puts it behind the notch)
 PRODUCT = "OpenDive"                              # the name the person sees (menu bar, Quit); the code stays "fastcu"
 ESC_ESC_S = 0.5
+WRITING_S = 1.5                                   # text mode: this long after a key OpenDive leaves the keyboard to the person
 SHORTCUT_DEBOUNCE_S = 0.3
 TICK_FAST_S, TICK_SLOW_S, TICK_REST_AFTER_S = 0.02, 0.25, 2.0   # the drain timer (Shell.set_tick)
-WELCOME_AFTER_S = 0.8                             # the first run: the welcome opens this long after the start
-PANEL_FADE_IN_S, PANEL_FADE_OUT_S = 0.18, 0.22     # the panel's own fade (material + window shadow), with the capsule's
-SHADOW_AFTER_S = 0.1                              # after the text field opens or closes: the window shadow again
-KEY_CHECK_S = 0.15                                # after giving activation back: still key? order out and in
+PANEL_FADE_IN_S, PANEL_FADE_OUT_S = 0.18, 0.22     # the panel's own fade (the material and the page), with the capsule's
 FOCUS_CHECK_S = 0.25                              # after a click into the panel: give the keyboard back?
-FIELD_WAIT_S = 60.0                               # fastcu's keys wait at most this long for the pill's field
 
 # AppKit constants (numeric, so that this module imports without AppKit)
 NS_ACCESSORY = 1                                  # NSApplicationActivationPolicyAccessory
-NS_REGULAR = 0                                    # ...Regular: a Dock icon (the app; owner 12-18), a click = Settings
-ACTING_STATES = ("thinking", "acting", "typing", "confirming", "handed_off")
-DOT_RGB = (0x0A / 255, 0x7A / 255, 0xFF / 255)    # the HUD's accent (#0a7aff), as on tryopendive.com
+NS_REGULAR = 0                                    # ...Regular: a Dock icon (the app), a click = Settings
+ACTING_STATES = ("thinking", "acting", "confirming")
+DOT_RGB = (0x0A / 255, 0x7A / 255, 0xFF / 255)    # the capsule's accent (#0a7aff)
 DOT_FAINT_ALPHA = 0.4
 
 
 def status_dot(state: str | None, listening: bool) -> str | None:
-    """The menu bar's status dot next to the bird (owner, 12-18): none when not listening and idle, faint while
+    """The menu bar's status dot next to the bird: none when not listening and idle, faint while
     listening, solid while working on a command (thinking, acting, typing, asking, handed off)."""
     if state in ACTING_STATES:
         return "solid"
@@ -139,11 +88,7 @@ MASK_FLAGS = 1 << EV_FLAGS_CHANGED
 MASK_MOUSEDOWN = (1 << EV_LEFT_DOWN) | (1 << EV_RIGHT_DOWN) | (1 << EV_OTHER_DOWN)
 FLAG_SHIFT, FLAG_CTRL, FLAG_OPT, FLAG_CMD = 1 << 17, 1 << 18, 1 << 19, 1 << 20
 MODS = FLAG_SHIFT | FLAG_CTRL | FLAG_OPT | FLAG_CMD
-MATERIAL_HUD, MATERIAL_POPOVER, BLEND_BEHIND, STATE_ACTIVE = 13, 6, 0, 1
-# HUD v4 "Frosted": the system's frosted material behind each surface (as Spotlight and popovers), the page puts
-# its tone (--veil) over it and draws the edge and rims; macOS draws the drop shadow from the surfaces' outline.
-# FASTCU_UI_MATERIAL=hud picks the HUD material instead; FASTCU_UI_GLASS=1 the v3 Liquid Glass path.
-MATERIAL_V4 = {"popover": MATERIAL_POPOVER, "hud": MATERIAL_HUD}
+MATERIAL_POPOVER, BLEND_BEHIND, STATE_ACTIVE = 6, 0, 1    # the frosted material Spotlight and popovers have
 SOURCE_USER_DATA = 42                             # kCGEventSourceUserData
 ACTIVITY_USER_INITIATED_ALLOW_IDLE_SLEEP = 0x00EFFFFF   # NSActivityUserInitiatedAllowingIdleSystemSleep
 INJECT_AT_DOCUMENT_START = 0                      # WKUserScriptInjectionTimeAtDocumentStart
@@ -158,7 +103,7 @@ OFFSCREEN_DX = -20000.0 if os.environ.get("FASTCU_UI_OFFSCREEN") == "1" else 0.0
 
 
 def dlog(msg: str) -> None:
-    """Key focus and activation traces for the first Mac runs (FASTCU_UI_DEBUG=1)."""
+    """Key focus and activation traces (FASTCU_UI_DEBUG=1)."""
     if DEBUG:
         log(f"debug {time.monotonic():.3f} {msg}")
 
@@ -225,7 +170,7 @@ def menu_key(s: str):
 def page_hide_is_stale(state: str, listening: bool) -> bool:
     """The page reports its layout asynchronously: a "nothing to show" written before it saw the newest state
     must not hide the panel the shell just showed for that state (on the Mac: the capsule flashed and went
-    while listening). Hiding is the page's call only while the engine is idle and not listening."""
+    while listening). `listening`: or in text mode. Hiding is the page's call only while the engine is idle and not listening."""
     return listening or state not in ("idle", "stopped")
 
 
@@ -233,7 +178,7 @@ def wants_panel(e: dict) -> bool:
     """An event after which the HUD has something on screen whatever the page has said so far: the shell
     shows its panel at once (a page in a hidden window may be slow to say it). Hiding is the page's call."""
     t = e.get("type")
-    return (t == "state" and e.get("state") != "idle") or (t == "confirm" and bool(e.get("asked")))
+    return (t == "state" and e.get("state") != "idle") or (t == "confirm" or (t == "typing" and e.get("on")) or (t == "reply" and bool(e.get("text"))))
 
 
 def parse_hold(s: str) -> int:
@@ -253,8 +198,7 @@ def hold_label(s: str) -> str:
 
 
 class HoldToTalk:
-    """Push to talk on modifier keys alone (owner, 2026-12-15: "a hotkey that only listens while i hold the
-    button ... like if just do control option"). The shell feeds it what it sees:
+    """Push to talk on modifier keys alone. The shell feeds it what it sees:
 
       flags(mods, t)  the modifiers changed. Exactly the hold keys down: a hold may begin. Anything else (one
                       let go, another modifier added): over; "stop" when this hold had started the listening.
@@ -263,7 +207,7 @@ class HoldToTalk:
                       "restore" when it had only taken over listening that was already on.
       due(t, free, takeover)  asked on every tick: True once, `delay_s` after the keys went down with no other
                       key: start listening now (`free`: nothing is listening yet), or take over the listening
-                      that is already on (`takeover`; owner's tries, 2026-12-15: a held line was cut in pieces
+                      that is already on (`takeover`; else a held line was cut in pieces
                       at its pauses because listening had been left on by the shortcut). Either way the command
                       then ends when the keys are let go, not at a pause, and listening goes off."""
 
@@ -454,7 +398,7 @@ class OwnInput:
 
 def takes_control(state: str, ours: bool, panel_is_key: bool) -> bool:
     """The person's own key or click while fastcu acts or types (not into fastcu's own panel)."""
-    return not ours and not panel_is_key and state in ("acting", "typing")
+    return not ours and not panel_is_key and state == "acting"
 
 
 def observe(ev, Quartz) -> dict:
@@ -480,59 +424,49 @@ def observe(ev, Quartz) -> dict:
 # ---------------------------------------------------------------- key focus of the panel
 
 class KeyFocus:
-    """When may the HUD panel be the key window? Only while it needs the keyboard: a confirmation card is up
-    (Return / Escape answer it), its text field has the focus, or a click into the panel is in progress.
-    Everything else leaves the keyboard with the front app. Methods return "make_key", "relinquish" or None
-    for the shell to carry out.
-
-    Before fastcu posts a key (live typing, a key combination), `leave()`: the keyboard goes back to the front
-    app first, also when the person was typing in the field or a card is up (fastcu's keys would otherwise
-    land in the pill, or answer the card)."""
+    """When may the panel be the key window? Only while a card is up (Return and Escape answer it), during a click into it, or
+    while the text box of text mode has the keyboard; else the keyboard stays with the front app. Methods return "make_key", "relinquish" or None for the shell to carry out.
+    Before OpenDive presses a key, `leave()`: its own keys must not land in the panel or answer the card."""
 
     def __init__(self):
-        self.card = self.field = self.clicking = False
+        self.card = self.clicking = self.box = False
+        self.texting = False                       # text mode: a click into the panel is one into the box
 
     def wants_key(self) -> bool:
-        return self.card or self.field or self.clicking
-
-    def _drop(self, what: str):
-        was = self.wants_key()
-        setattr(self, what, False)
-        return "relinquish" if was and not self.wants_key() else None
+        return self.card or self.clicking or self.box
 
     def on_event(self, e: dict):
         t = e.get("type")
-        if t == "confirm" and e.get("asked"):
+        if t == "confirm":
             self.card = True
             return "make_key"
-        if t == "confirm_result" or t == "hello" or (t == "command" and e.get("phase") == "end") or \
-                (t == "state" and e.get("state") in ("stopped", "idle")):
-            return self._drop("card") if self.card else None
-        return None
+        if t == "typing":
+            self.texting = self.box = e["on"]
+            return "make_key" if e["on"] else self.check()
+        over = t in ("confirm_result", "hello") or (t == "command" and e["phase"] == "end") or \
+            (t == "state" and e["state"] in ("stopped", "idle"))
+        if not (over and self.card):
+            return None
+        self.card = False
+        return self.check()
 
     def leave(self):
-        self.card = self.field = self.clicking = False
+        self.card = self.clicking = self.box = False
         return "relinquish"
-
-    def on_focus(self, on: bool):
-        if on:
-            self.field = True
-            return None
-        return self._drop("field")
 
     def mouse_down(self) -> None:
         self.clicking = True
 
     def mouse_up(self) -> None:
-        self.clicking = False
+        self.clicking, self.box = False, self.texting
 
     def check(self):
         """After a click: nothing in the panel needs the keyboard any more -> give it back."""
         return None if self.wants_key() else "relinquish"
 
     def resigned(self) -> None:
-        """The panel lost key status (the person clicked another window): the field is no longer focused."""
-        self.field = self.clicking = False
+        """The panel lost the keyboard (a click into another window)."""
+        self.clicking = self.box = False
 
 
 # ---------------------------------------------------------------- the pages
@@ -569,9 +503,6 @@ def js_for_events(events: list) -> str:
     return ("(function (E) { var f = window.fastcu; if (!f || !f.onEvent) return;"
             " for (var i = 0; i < E.length; i++) { try { f.onEvent(E[i]); } catch (x) {} } })(" +
             json.dumps(events) + ");")
-
-
-TYPE_INPUT_JS = "(function () { var f = window.fastcu; if (f && f.typeInput) f.typeInput(); })();"
 
 
 def to_python(obj):
@@ -623,10 +554,9 @@ def make_transparent(wv, clear_color) -> bool:
     return ok
 
 
-def boot_script(shortcut: str, opaque: bool) -> str:
-    """The user script injected at document start: what the page needs from the shell before it builds."""
-    cfg = json.dumps({"shortcut": shortcut_label(shortcut), "opaque": bool(opaque)})
-    return f"window.fastcu = Object.assign(window.fastcu || {{}}, {cfg});"
+def boot_script(opaque: bool) -> str:
+    """Injected at document start: what the page needs to know before it builds."""
+    return f"window.fastcu = Object.assign(window.fastcu || {{}}, {json.dumps({'opaque': bool(opaque)})});"
 
 
 # ---------------------------------------------------------------- coordinates
@@ -636,9 +566,6 @@ def appkit_to_ax(frame, primary_h: float):
     accessibility / CG global coordinates (origin top-left of the primary display, y down). Its own inverse."""
     x, y, w, h = (float(v) for v in frame)
     return (x, primary_h - y - h, w, h)
-
-
-ax_to_appkit = appkit_to_ax
 
 
 def screen_for(rect_ax, screens_appkit: list, primary_h: float) -> int:
@@ -682,20 +609,6 @@ def mask_rects(width: float, height: float, surfaces: list, panel_w: float, bott
     for x, y, w, h, r in surfaces:
         out.append((off_x + float(x), bottom_pad + float(height) - (float(y) + float(h)), float(w), float(h), float(r)))
     return out
-
-
-def glass_classes():
-    """(NSGlassEffectView, NSGlassEffectContainerView) on macOS 26, else (None, None)."""
-    try:
-        import objc
-        gv = objc.lookUpClass("NSGlassEffectView")
-    except Exception:
-        return None, None
-    try:
-        gc = objc.lookUpClass("NSGlassEffectContainerView")
-    except Exception:
-        gc = None
-    return gv, gc
 
 
 def panel_height(page_height: float) -> float:
@@ -795,28 +708,14 @@ def objc_classes() -> dict:
         def toggleListen_(self, sender):
             _guard(self.shell.toggle_listen)
 
-        def typeCommand_(self, sender):
-            _guard(self.shell.type_input)
-
-        def setShow_(self, sender):
-            _guard(self.shell.engine.command, E.command("mode", mode="show"))
-
-        def setAct_(self, sender):
-            _guard(self.shell.engine.command, E.command("mode", mode="act"))
-
-        def toggleHandoff_(self, sender):        # hand-off mode switch (fastcu.agent, docs/handoff.md)
-            st = getattr(self.shell.engine.tr, "handoff_status", None) or {}
-            _guard(self.shell.engine.command,
-                   E.command("handoff_mode", mode="local" if st.get("mode") == "online" else "online"))
+        def toggleText_(self, sender):
+            _guard(self.shell.toggle_text)
 
         def quit_(self, sender):
             _guard(self.shell.quit)
 
         def openSettings_(self, sender):         # the menu's Settings… (and Cmd-comma while a window is key)
             _guard(self.shell.open_settings)
-
-        def openAbout_(self, sender):
-            _guard(self.shell.open_settings, "about")
 
         def applicationDidBecomeActive_(self, note):
             """A Dock app can come forward with nothing to show (the app in front was hidden or quit, Cmd-Tab):
@@ -831,14 +730,8 @@ def objc_classes() -> dict:
             _guard(self.shell.open_settings)
             return False
 
-        def openWelcome_(self, obj):             # the first run: the onboarding, once (fastcu/ui/prefs.py first_run)
-            _guard(self.shell.open_onboarding)
-
         def drain_(self, timer):
             _guard(self.shell.drain)
-
-        def keyCheck_(self, obj):
-            _guard(self.shell.reorder_unkey)
 
         def focusCheck_(self, obj):
             _guard(self.shell.focus_check)
@@ -850,9 +743,7 @@ def objc_classes() -> dict:
             _guard(self.shell.update_menu)
 
     class FastcuWebView(WebKit.WKWebView):
-        # The panel is never key at rest, and WKWebView does not take the first mouse: without this, a click
-        # into the HUD only made the panel key, the page never saw it (the text field did not get the focus,
-        # so KeyFocus gave the keyboard back 0.25 s later) and a pill button needed a second click.
+        # the panel is never key at rest: without this a button in it would need a second click
         def acceptsFirstMouse_(self, event):
             return True
 
@@ -865,32 +756,32 @@ def objc_classes() -> dict:
 class Shell:
     """Everything on the main thread. `run()` blocks until Quit."""
 
-    def __init__(self, engine, outbox: "queue.Queue", shortcut: str = DEFAULT_SHORTCUT, hud_dir: str = HUD_DIR,
-                 type_shortcut: str = "", hold: str = "", prefs=None):
+    def __init__(self, engine, outbox: "queue.Queue", shortcut: str = SHORTCUT, hud_dir: str = HUD_DIR,
+                 hold: str = "", prefs=None, text: str = TEXT_SHORTCUT):
         self.engine, self.outbox = engine, outbox
         self.prefs = prefs                         # fastcu.ui.prefs.Prefs: the Settings window's state (or None)
         self.settings_win = None                   # fastcu.ui.mac_settings.SettingsWindow, built on first open
-        self.onboarding = None                     # fastcu.ui.mac_onboarding.OnboardingWindow (the first run)
-        self._keys_down = False                    # the hold keys, as the onboarding's keycaps last showed them
         self.shortcuts_paused = False              # the Settings window is recording a new shortcut
         self.hold_keys = hold or ""                # modifiers held alone to talk ("ctrl-opt"); "": no such thing
         self.hold = HoldToTalk(parse_hold(hold)) if hold else None
         self.primed = False                        # the microphone was opened ahead for a hold that may come
         self.shortcut = shortcut
         self.key_code, self.key_flags = parse_shortcut(shortcut)
-        self.type_shortcut = type_shortcut or ""   # optional second hot key: the capsule's text field
-        self.type_key = parse_shortcut(type_shortcut) if type_shortcut else None
-        self.type_hotkey: CarbonHotKey | None = None
+        self.text_shortcut = text
+        self.text_code, self.text_flags = parse_shortcut(text)
+        self.away = False                      # text mode: the person used another app since the last request
+        self.wrote_at = -1e9                   # and when they last pressed a key in the text box
         self.visible = False                   # the HUD panel is on screen (nothing is, while not listening)
         self.hud_dir = hud_dir
         self.esc = DoubleEsc()
-        self.shortcut_gate = ShortcutGate()
+        self.shortcut_gate, self.text_gate = ShortcutGate(), ShortcutGate()
         self.own = OwnInput()
         self.focus = KeyFocus()
         self.monitors: list = []
         self.queues: dict = {}                 # "hud" / "ring" -> PageQueue
         self.views: dict = {}                  # "hud" / "ring" -> WKWebView
         self.hotkey: CarbonHotKey | None = None
+        self.text_hotkey: CarbonHotKey | None = None
         self.opaque = os.environ.get("FASTCU_UI_OPAQUE") == "1"
         self.ring = None
         self.ring_screen = 0
@@ -911,7 +802,7 @@ class Shell:
         self.AppKit, self.WebKit, self.Quartz = AppKit, WebKit, Quartz
         app = AppKit.NSApplication.sharedApplication()
         # the Dock icon (the app): it never activates itself while listening or acting (the capsule is a
-        # non-activating panel); only a window the person opens (Settings, the onboarding) brings it forward,
+        # non-activating panel); only a window the person opens (Settings) brings it forward,
         # and then OpenDive may act on its own Settings like any front app
         app.setActivationPolicy_(NS_REGULAR if dock_icon() else NS_ACCESSORY)
         self.app = app
@@ -940,35 +831,19 @@ class Shell:
         panel.setCollectionBehavior_(JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULLSCREEN_AUX)
         panel.setOpaque_(False)
         panel.setBackgroundColor_(AppKit.NSColor.clearColor())
-        panel.setHasShadow_(True)
+        panel.setHasShadow_(False)                 # the page draws the shadows: macOS keeps a window's shadow as it was
+                                                   # when last asked, a second outline behind anything that moves
         panel.setMovableByWindowBackground_(False)
         content = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, PANEL_W, PANEL_H))
         effect = AppKit.NSVisualEffectView.alloc().initWithFrame_(content.bounds())
-        effect.setMaterial_(MATERIAL_V4.get(os.environ.get("FASTCU_UI_MATERIAL", "popover"), MATERIAL_POPOVER))
+        effect.setMaterial_(MATERIAL_POPOVER)
         effect.setBlendingMode_(BLEND_BEHIND)
         effect.setState_(STATE_ACTIVE)
         effect.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
         content.addSubview_(effect)
-        self.glass = None                          # macOS 26: Liquid Glass, one piece per page shape (the fallback: effect)
-        GV, GC = glass_classes()
-        if GV is not None and not self.opaque and os.environ.get("FASTCU_UI_GLASS", "0") == "1":
-            container = (GC.alloc().initWithFrame_(content.bounds())
-                         if GC is not None and os.environ.get("FASTCU_UI_GLASS_MERGE", "1") != "0" else None)
-            inner = AppKit.NSView.alloc().initWithFrame_(content.bounds())
-            inner.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
-            if container is not None:
-                container.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
-                container.setSpacing_(GLASS_SPACING)
-                container.setContentView_(inner)
-                content.addSubview_(container)
-            else:
-                content.addSubview_(inner)
-            effect.setHidden_(True)
-            panel.setHasShadow_(False)             # the glass draws its own shadow; the window's (from the alpha of the
-                                                   # glass's soft edge) was a ragged outline around the pieces
-            self.glass = {"cls": GV, "inner": inner, "container": container, "pieces": [], "tint": None}
         hud, transparent = self._webview(content.bounds(), "hud", "index.html")
         if self.opaque:                            # the page draws its own material; the window is rounded
+            panel.setHasShadow_(True)
             effect.setHidden_(True)
             content.setWantsLayer_(True)
             content.layer().setCornerRadius_(OPAQUE_RADIUS)
@@ -1007,14 +882,11 @@ class Shell:
         self._main_menu()
         self._menu()
         self._shortcut()
-        self._type_shortcut()
         self._menu_shortcut()
         self._monitors()
         if self.prefs is not None:
             from .mac_settings import SettingsWindow
             self.settings_win = SettingsWindow(self, self.prefs)
-            from .mac_onboarding import OnboardingWindow
-            self.onboarding = OnboardingWindow(self, self.prefs, keys=self.onboarding_keys())
         self.timer, self.tick_fast, self.last_event_t = None, None, time.monotonic()
         self.set_tick(True)
         return app
@@ -1048,7 +920,7 @@ class Shell:
             log("WebKit's drawsBackground key is not available: opaque HUD, no ring")
             self.opaque = True
         script = WebKit.WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly_(
-            boot_script(self.shortcut, self.opaque), INJECT_AT_DOCUMENT_START, True)
+            boot_script(self.opaque), INJECT_AT_DOCUMENT_START, True)
         ucc.addUserScript_(script)                 # added before the page loads: it applies to that load
         wv.setNavigationDelegate_(self.handler)
         wv.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
@@ -1091,23 +963,17 @@ class Shell:
         except Exception:
             pass
         self.status_item = item
-        self._status_icon(False)
+        self._status_icon()
         menu = AppKit.NSMenu.alloc().init()
         menu.setDelegate_(self.handler)
         self.m_listen = menu.addItemWithTitle_action_keyEquivalent_("Start Listening", "toggleListen:", "")
-        self.m_type = menu.addItemWithTitle_action_keyEquivalent_("Type a Command…", "typeCommand:", "")
         # a line of help, not a command (no action: shown greyed); hidden when there are no hold keys
         self.m_hold = menu.addItemWithTitle_action_keyEquivalent_("", None, "")
         menu.addItem_(AppKit.NSMenuItem.separatorItem())
-        self.m_act = self.m_show = None        # OpenDive always acts; --show-me stays for development
-        self.m_handoff = None                  # reasoning / hand-off is chosen in Settings, not here
-        menu.addItem_(AppKit.NSMenuItem.separatorItem())
-        items = [self.m_listen, self.m_type]
+        self.m_text = menu.insertItemWithTitle_action_keyEquivalent_atIndex_("Start Text Mode", "toggleText:", "", 2)
+        items = [self.m_listen, self.m_text]
         if self.prefs is not None:
-            m_set = menu.addItemWithTitle_action_keyEquivalent_("Settings…", "openSettings:", ",")
-            m_about = menu.addItemWithTitle_action_keyEquivalent_("About " + PRODUCT, "openAbout:", "")
-            items += [m_set, m_about]
-            menu.addItem_(AppKit.NSMenuItem.separatorItem())
+            items.append(menu.addItemWithTitle_action_keyEquivalent_("Settings…", "openSettings:", ","))
         quit_ = menu.addItemWithTitle_action_keyEquivalent_("Quit " + PRODUCT, "quit:", "q")
         for m in items + [quit_]:
             m.setTarget_(self.handler)
@@ -1118,18 +984,17 @@ class Shell:
 
     def _menu_keys(self) -> None:
         """The shortcuts shown next to the menu's items and the hold line (again after a change in Settings)."""
-        for m, sc in ((self.m_listen, self.shortcut), (self.m_type, self.type_shortcut)):
-            mk = menu_key(sc)                      # the shortcut next to the item (display: the hot key acts)
-            m.setKeyEquivalent_(mk[0] if mk else "")
-            m.setKeyEquivalentModifierMask_(mk[1] if mk else 0)
+        for item, keys in ((self.m_listen, self.shortcut), (self.m_text, self.text_shortcut)):
+            mk = menu_key(keys)                    # shown next to the item: the hot key acts
+            item.setKeyEquivalent_(mk[0] if mk else "")
+            item.setKeyEquivalentModifierMask_(mk[1] if mk else 0)
         if getattr(self, "m_hold", None) is not None:
             self.m_hold.setTitle_(f"Hold {hold_label(self.hold_keys)} to Talk" if self.hold is not None else "")
             self.m_hold.setHidden_(self.hold is None)
 
     def _main_menu(self) -> None:
         """An accessory app has no menu bar of its own, but its main menu's key equivalents still work while one
-        of its windows is key: Cmd-C / Cmd-V / Cmd-A / Cmd-Z in a text field (the Settings window's API key, the
-        capsule's text field), Cmd-W, Cmd-comma, Cmd-Q."""
+        of its windows is key: Cmd-C / Cmd-V / Cmd-A / Cmd-Z in a field of the Settings window, Cmd-W, Cmd-comma, Cmd-Q."""
         AppKit = self.AppKit
         app = AppKit.NSApplication.sharedApplication()
         if app.mainMenu() is not None and app.mainMenu().numberOfItems() > 1:
@@ -1152,8 +1017,6 @@ class Shell:
 
         appm = sub(PRODUCT)
         if self.prefs is not None:
-            add(appm, "About " + PRODUCT, "openAbout:", "", target=self.handler)
-            appm.addItem_(AppKit.NSMenuItem.separatorItem())
             add(appm, "Settings…", "openSettings:", ",", target=self.handler)
             appm.addItem_(AppKit.NSMenuItem.separatorItem())
         add(appm, "Quit " + PRODUCT, "quit:", "q", target=self.handler)
@@ -1181,7 +1044,7 @@ class Shell:
         if any(w.isVisible() and w.canBecomeMainWindow() for w in app.windows()):
             return
         if self.panel is not None and self.panel.isKeyWindow():
-            return                                 # the capsule's text field or a card has the keyboard
+            return                                 # a card has the keyboard
         dlog("active with no window: stepping back")
         app.hide_(None)
 
@@ -1191,24 +1054,6 @@ class Shell:
         self._hold_spoilt()
         self.set_tick(True)
         self.settings_win.show(pane)
-
-    def onboarding_keys(self) -> dict:
-        """What the onboarding draws: the hold keys as keycaps, the listen and type shortcuts as labels."""
-        from .mac_onboarding import key_names, shortcut_caps
-        caps, names = key_names(self.hold_keys if self.hold is not None else "")
-        lcaps, lnames = shortcut_caps(self.shortcut)
-        return {"hold": caps or ["⌃", "⌥"], "holdNames": names or ["control", "option"],
-                "listenCaps": lcaps, "listenNames": lnames,
-                "listen": shortcut_label(self.shortcut),
-                "type": shortcut_label(self.type_shortcut) if self.type_shortcut else ""}
-
-    def open_onboarding(self) -> None:
-        if self.onboarding is None:
-            return
-        self._hold_spoilt()
-        self.set_tick(True)
-        self.onboarding.keys = self.onboarding_keys()
-        self.onboarding.show()
 
     def close_settings(self) -> None:
         if self.settings_win is not None:
@@ -1221,44 +1066,12 @@ class Shell:
         if ev is not None and w is not None and int(ev.type()) == EV_LEFT_DOWN:
             _guard(w.performWindowDragWithEvent_, ev)
 
-    def permissions(self) -> dict:
-        """True / False / None (unknown) for what the Privacy pane lists."""
-        out = {"microphone": None, "accessibility": None, "screen": None}
-        try:
-            import ApplicationServices as AS
-            out["accessibility"] = bool(AS.AXIsProcessTrusted())
-        except Exception:
-            pass
-        pre = getattr(self.Quartz, "CGPreflightScreenCaptureAccess", None)
-        if pre is not None:
-            out["screen"] = bool(_guard(pre))
-        try:
-            import AVFoundation as AV
-            st = int(AV.AVCaptureDevice.authorizationStatusForMediaType_(AV.AVMediaTypeAudio))
-            out["microphone"] = {3: True, 1: False, 2: False}.get(st)     # 0: not asked yet
-        except Exception:
-            pass
-        return out
-
-    def open_url(self, url: str, reveal: bool = False) -> None:
+    def open_url(self, url: str) -> None:
         from Foundation import NSURL
-        ws = self.AppKit.NSWorkspace.sharedWorkspace()
-        if reveal:                                 # a file: shown in Finder (made first if it does not exist)
-            path = os.path.expanduser(url[len("file://"):] if url.startswith("file://") else url)
-            if not os.path.exists(path):
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                open(path, "a").close()
-            ws.activateFileViewerSelectingURLs_([NSURL.fileURLWithPath_(path)])
-            return
-        ws.openURL_(NSURL.URLWithString_(url))
-
-    def copy_text(self, text: str) -> None:
-        pb = self.AppKit.NSPasteboard.generalPasteboard()
-        pb.clearContents()
-        pb.setString_forType_(text, self.AppKit.NSPasteboardTypeString)
+        self.AppKit.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
 
     def _close_hotkeys(self) -> None:
-        for name in ("hotkey", "type_hotkey", "menu_hotkey"):
+        for name in ("hotkey", "text_hotkey", "menu_hotkey"):
             hk = getattr(self, name, None)
             if hk is not None:
                 hk.close()
@@ -1276,7 +1089,6 @@ class Shell:
             self._close_hotkeys()
         else:
             self._shortcut()
-            self._type_shortcut()
             self._menu_shortcut()
         log("shortcuts " + ("paused (Settings is recording one)" if on else "back on"))
 
@@ -1285,33 +1097,26 @@ class Shell:
         stays then)."""
         value = "" if str(value or "").lower() in ("", "none") else str(value).lower()
         self.pause_shortcuts(False)
-        if key == "ui.shortcut":
-            if not value or value == self.shortcut:
+        if key in ("ui.shortcut", "ui.text"):
+            text = key == "ui.text"
+            old, other = (self.text_shortcut, self.shortcut) if text else (self.shortcut, self.text_shortcut)
+            if not value or value == old:
                 return ""
             code, flags = parse_shortcut(value)
-            hk = CarbonHotKey(code, flags, lambda: self.on_shortcut("hot key"))
+            if (code, flags) == parse_shortcut(other):
+                return f"{shortcut_label(value)} is OpenDive's other shortcut. Try another."
+            hk = self._hot_key(code, flags, text)
             st = hk.register()
             if st != 0:
                 return f"macOS would not take {shortcut_label(value)} ({st}). Try another."
-            if self.hotkey is not None:
-                self.hotkey.close()
-            self.hotkey, self.shortcut, self.key_code, self.key_flags = hk, value, code, flags
-            log(f"shortcut now {shortcut_label(value)}")
-        elif key == "ui.type_shortcut":
-            if value == self.type_shortcut:
-                return ""
-            if self.type_hotkey is not None:
-                self.type_hotkey.close()
-                self.type_hotkey = None
-            self.type_shortcut, self.type_key = value, (parse_shortcut(value) if value else None)
-            if value:
-                hk = CarbonHotKey(self.type_key[0], self.type_key[1], self.type_input, hotkey_id=2)
-                st = hk.register()
-                if st != 0:
-                    self.type_shortcut, self.type_key = "", None
-                    return f"macOS would not take {shortcut_label(value)} ({st}). Try another."
-                self.type_hotkey = hk
-            log(f"type shortcut now {shortcut_label(value) if value else 'off'}")
+            was = self.text_hotkey if text else self.hotkey
+            if was is not None:
+                was.close()
+            if text:
+                self.text_hotkey, self.text_shortcut, self.text_code, self.text_flags = hk, value, code, flags
+            else:
+                self.hotkey, self.shortcut, self.key_code, self.key_flags = hk, value, code, flags
+            log(f"{'text mode ' if text else ''}shortcut now {shortcut_label(value)}")
         elif key == "ui.hold":
             if value == self.hold_keys:
                 return ""
@@ -1355,9 +1160,8 @@ class Shell:
             break
         return self._bird or None
 
-    def _status_icon(self, listening: bool) -> None:
-        """OpenDive's bird (a template image macOS tints for light and dark menu bars), the same while listening
-        (the owner, 12-17: "Dont change menu icon when speaking"; the capsule shows that). The name stays as
+    def _status_icon(self) -> None:
+        """OpenDive's bird (a template image macOS tints for light and dark menu bars). The name stays as
         tooltip and accessibility label; with no image at all, the name itself."""
         AppKit = self.AppKit
         b = self.status_item.button()
@@ -1400,43 +1204,28 @@ class Shell:
     def update_menu(self):
         tr = self.engine.tr
         if getattr(self, "status_item", None) is not None and hasattr(self.AppKit, "NSImage"):
-            self._status_icon(bool(tr.listening))
+            self._status_icon()
             _guard(self._status_dot, status_dot(getattr(tr, "state", None), bool(tr.listening)))
         self.m_listen.setTitle_("Stop Listening" if tr.listening else "Start Listening")
-        for item, mode in ((getattr(self, "m_show", None), "show"), (getattr(self, "m_act", None), "act")):
-            if item is not None:
-                item.setState_(1 if tr.mode == mode else 0)
-        if getattr(self, "m_handoff", None) is not None:   # checked: online hand-off on (else local only)
-            st = getattr(tr, "handoff_status", None) or {}
-            self.m_handoff.setState_(1 if st.get("mode") == "online" else 0)
+        self.m_text.setTitle_("Stop Text Mode" if tr.texting else "Start Text Mode")
+
+    def _hot_key(self, code: int, flags: int, text: bool) -> CarbonHotKey:
+        return CarbonHotKey(code, flags, self.on_text if text else lambda: self.on_shortcut("hot key"), hotkey_id=2 if text else 1)
 
     def _shortcut(self):
-        hk = CarbonHotKey(self.key_code, self.key_flags, lambda: self.on_shortcut("hot key"))
-        st = hk.register()
-        if st == 0:
-            self.hotkey = hk
-            log(f"shortcut {shortcut_label(self.shortcut)}: registered hot key (consumed: the front app does not get it)")
-            return
-        msg = (f"The shortcut {shortcut_label(self.shortcut)} could not be registered as a hot key ({st}). It still "
-               f"works, but the key press also reaches the app in front. Try another --ui-shortcut.")
-        self.notice("ui:shortcut", msg)
-
-    def _type_shortcut(self):
-        """The optional second hot key (--ui-type-shortcut): the capsule's text field. No fallback monitor."""
-        if self.type_key is None:
-            return
-        hk = CarbonHotKey(self.type_key[0], self.type_key[1], self.type_input, hotkey_id=2)
-        st = hk.register()
-        if st == 0:
-            self.type_hotkey = hk
-            log(f"type shortcut {shortcut_label(self.type_shortcut)}: registered hot key")
-        else:
-            log(f"type shortcut {shortcut_label(self.type_shortcut)}: could not be registered ({st}); "
-                "use the menu's Type a Command, or click the capsule")
+        for text, keys, code, flags in ((False, self.shortcut, self.key_code, self.key_flags),
+                                        (True, self.text_shortcut, self.text_code, self.text_flags)):
+            hk = self._hot_key(code, flags, text)
+            st = hk.register()
+            if st == 0:
+                setattr(self, "text_hotkey" if text else "hotkey", hk)
+                log(f"shortcut {shortcut_label(keys)}: registered hot key (consumed: the front app does not get it)")
+                continue
+            self.notice("ui:shortcut", f"The shortcut {shortcut_label(keys)} could not be registered as a hot key ({st}). It still "
+                                       "works, but the key press also reaches the app in front. Choose another in Settings.")
 
     def _menu_shortcut(self):
-        """Control-Option-comma: the menu-bar item's menu, at the pointer (Show me / Act / Quit when the item is
-        hidden behind the notch). Best effort: no hot key, no shortcut."""
+        """Control-Option-comma: the menu-bar item's menu, at the pointer (for when the item is hidden behind the notch). Best effort: no hot key, no shortcut."""
         self.menu_hotkey = None
         code, flags = parse_shortcut(MENU_SHORTCUT)
         hk = CarbonHotKey(code, flags, self.show_menu, hotkey_id=3)
@@ -1511,6 +1300,25 @@ class Shell:
         self.set_tick(True)
         self.engine.command(E.command("listen", on=not self.engine.tr.listening))
 
+    def toggle_text(self) -> None:
+        """The menu's Start / Stop Text Mode."""
+        if self.engine.tr.texting:
+            self.set_tick(True)
+            self.engine.stop("stop")
+        else:
+            self.on_text()
+
+    def on_text(self) -> None:
+        """Text mode on; or, when it is on, the keyboard back into its box."""
+        if not self.text_gate.accept(time.monotonic()):
+            return
+        self.set_tick(True)
+        if self.hold is not None:
+            self.hold.key()                        # its keys may be the hold keys and one more
+        self.away = False
+        self.engine.text()
+        self._prime_sync()
+
     def on_shortcut(self, source: str) -> None:
         if not self.shortcut_gate.accept(time.monotonic()):
             return
@@ -1523,41 +1331,21 @@ class Shell:
         if res == "restore":                       # the hold had only taken over listening that was on: it is
             self.engine.listen(True)               # its own again, and the shortcut stops it as always
         self._prime_sync()
-        if getattr(self.engine, "voice", True) is None and self.engine.tr.state in ("idle", "stopped", "listening"):
-            self.type_input()                      # no microphone in this run: the shortcut opens the text field
-            return
-        if shortcut_command(self.engine.tr.state, self.engine.tr.listening) == "listen":
+        if self.engine.tr.texting or shortcut_command(self.engine.tr.state, self.engine.tr.listening) == "listen":
             log("shortcut: listening on (a pause ends a command)")
             self.engine.command(E.command("listen", on=True))
         else:
             log("shortcut: stop")
             self.engine.stop("shortcut")
 
-    def type_input(self) -> None:
-        self.set_tick(True)
-        """The type shortcut / the menu's Type a Command: the capsule comes up (listening on), its panel takes
-        the keyboard and the page turns its caption into the text field (Return sends, Escape leaves)."""
-        if self.hold is not None and self.hold.key() in ("cancel", "restore"):
-            self.engine.listen(True)               # a shortcut, not a hold: letting the keys go stops nothing
-        self._prime_sync()
-        if not self.engine.tr.listening:
-            self.engine.command(E.command("listen", on=True))
-        self.show_panel(True)
-        self.focus.field = True
-        self._do_focus("make_key")
-        if "hud" in self.views:
-            self.views["hud"].evaluateJavaScript_completionHandler_(TYPE_INPUT_JS, None)
-
     def show_panel(self, on: bool) -> None:
         """The HUD panel on / off the screen (never key by this: canBecomeKeyWindow decides that)."""
-        if on and self.onboarding is not None and self.onboarding.is_open():
-            on = False                             # the onboarding shows the words itself: no capsule over it
         if on == self.visible:
             return
         dlog(f"panel {'shown' if on else 'hidden'}")
         self.visible = on
         if on:
-            self._set_alpha(0.0)                   # the material and shadow come in with the capsule, not before it
+            self._set_alpha(0.0)                   # the material comes in with the capsule, not before it
             self.panel.orderFrontRegardless()
             self.fade_panel(1.0)
         else:
@@ -1569,9 +1357,9 @@ class Shell:
             _guard(lambda: self.panel.setAlphaValue_(alpha))
 
     def fade_panel(self, alpha: float) -> None:
-        """The whole panel (the material behind the page and the window's shadow) to alpha, over the capsule's own
+        """The whole panel (with the material behind the page) to alpha, over the capsule's own
         fade. Before, only the page faded: the frosted material and the shadow stayed until the panel went off the
-        screen, a grey ghost of the capsule for a moment (owner, 2026-12-18: "leaves behind almost a shadow")."""
+        screen, a grey ghost of the capsule for a moment."""
         if getattr(self, "panel_alpha", 1.0) == alpha:
             return
         self.panel_alpha = alpha
@@ -1597,11 +1385,6 @@ class Shell:
             return
         now = time.monotonic()
         res = self.hold.flags(int(ev.modifierFlags()) & MODS, now)
-        down = self.hold.down_at is not None
-        if down != self._keys_down:
-            self._keys_down = down
-            if self.onboarding is not None:        # the onboarding's keycaps light up while the keys are down
-                _guard(self.onboarding.event, {"type": "keys", "down": down})
         if self.hold.down_at is not None:          # what OpenDive types and clicks waits for the release
             MODS_HELD.set()
         else:
@@ -1618,23 +1401,23 @@ class Shell:
     def _prime_sync(self) -> None:
         """The microphone is opened the moment the hold keys are down (it takes about 0.2 s to open; whether
         this is a hold is known HOLD_DELAY_S later), and closed again if it turns out to be a shortcut."""
-        want = self.hold is not None and self.hold.waiting
+        want = self.hold is not None and self.hold.waiting and not self.engine.tr.texting
         if want and not self.primed:
-            prime = getattr(self.engine, "prime", None)
-            if prime is not None and not self.engine.tr.listening:
+            if not self.engine.tr.listening:
                 self.primed = True
-                prime()
+                self.engine.prime()
         elif not want and self.primed:
             self.primed = False
             if not self.hold.on:                   # not a hold after all (a hold's listen(True) took it over)
-                unprime = getattr(self.engine, "unprime", None)
-                if unprime is not None:
-                    unprime()
+                self.engine.unprime()
 
     def hold_tick(self, now: float) -> None:
         if self.hold is None or not self.hold.waiting:
             return
-        voice, on = getattr(self.engine, "voice", True) is not None, bool(self.engine.tr.listening)
+        if self.engine.tr.texting:                 # text mode: the microphone stays off
+            self.hold.key()
+            return
+        voice, on = self.engine.voice is not None, bool(self.engine.tr.listening)
         if self.hold.due(now, voice and not on, takeover=voice and on):
             log("hold keys held: listening" + (" (took over the listening that was on)" if self.hold.took else ""))
             self.engine.listen(True, held=True)
@@ -1658,8 +1441,15 @@ class Shell:
         if obs["code"] == self.key_code and obs["flags"] == self.key_flags:
             self.on_shortcut("key monitor")        # only reached when the hot key is not registered
             return
+        if obs["code"] == self.text_code and obs["flags"] == self.text_flags:
+            self.on_text()
+            return
+        if local:
+            self.wrote_at = time.monotonic()
+        else:
+            self.away = True
         if obs["code"] == KEYCODES["esc"] and self.esc.press(time.monotonic(), bool(ev.isARepeat())):
-            self.engine.stop("esc esc")
+            self.engine.stop("esc esc", end=False)
             return
         if not local and takes_control(self.engine.tr.state, False, bool(self.panel.isKeyWindow())):
             self._took_over(obs)
@@ -1667,13 +1457,14 @@ class Shell:
     def on_click(self, ev):
         obs = observe(ev, self.Quartz)
         ours = self.own.is_ours(obs)
+        self.away = self.away or not ours
         if takes_control(self.engine.tr.state, ours, False):    # global monitor: never a click on fastcu
             self._took_over(obs)
 
     def _took_over(self, obs: dict) -> None:
         log(f"your input takes control back: {obs['kind']} code={obs['code']} marker={obs['marker']!r} "
             f"(fastcu's own so far: {self.own.by_marker} by marker, {self.own.by_record} by record)")
-        self.engine.stop("you took over")
+        self.engine.stop("you took over", end=False)
 
     # -- key focus
     def _do_focus(self, what) -> None:
@@ -1697,7 +1488,7 @@ class Shell:
 
     def reorder_unkey(self) -> None:
         if self.panel.isKeyWindow() and not self.focus.wants_key():
-            # a non-activating panel stays key while another app is active (seen on the owner's Mac 12-18 after
+            # a non-activating panel stays key while another app is active (seen on a Mac after
             # every confirm), so it is ordered out and in; screen updates held meanwhile, so that it does not blink
             dlog("panel still key: ordered out and in")
             off = getattr(self.AppKit, "NSDisableScreenUpdates", None)
@@ -1742,18 +1533,10 @@ class Shell:
     def keys_leave_panel(self) -> None:
         """GatedOps.before_keys, on the ENGINE thread, before fastcu posts a key: if the panel has the
         keyboard, give it back on the main thread and wait for that (at most 0.5 s), so that fastcu's keys
-        go to the front app and never into the pill or a card."""
-        if self.focus.field:
-            # The person is typing a command in the pill: taking the keyboard now would send the rest of what
-            # they type into the front app (seen on the Mac: their Return landed in TextEdit and stopped
-            # everything as "you took over"). Wait until the field gives the keyboard up (Return blurs it, a
-            # click elsewhere does too), a stop, or quit.
-            gate = getattr(self.engine, "gate", None)
-            t0 = time.monotonic()
-            while self.focus.field and not self._down and not (gate is not None and gate.closed) \
-                    and time.monotonic() - t0 < FIELD_WAIT_S:
-                time.sleep(0.03)
-            dlog(f"keys waited {time.monotonic() - t0:.2f} s for the pill's field")
+        go to the front app and never into a card. Someone in the middle of writing in the text box is let finish first."""
+        while self.panel_key.is_set() and self.engine.tr.texting and not self.engine.gate.closed and not self._down \
+                and time.monotonic() - self.wrote_at < WRITING_S:
+            time.sleep(0.05)
         if not self.panel_key.is_set() or self._down:
             return
         self._left.clear()
@@ -1769,6 +1552,12 @@ class Shell:
         self.focus.mouse_up()
         self.handler.performSelector_withObject_afterDelay_("focusCheck:", None, FOCUS_CHECK_S)
 
+    def _back_to_box(self, e: dict) -> bool:
+        """Text mode: a request is over, or it asks something. The keyboard goes back to the box, unless the person went on in
+        another app meanwhile."""
+        return self.engine.tr.texting and not self.away and not self.focus.box and \
+            (e["type"] == "command" and e["phase"] == "end" or e["type"] == "reply" and e["kind"] == "question" and bool(e["text"]))
+
     def focus_check(self) -> None:
         self._do_focus(self.focus.check())
 
@@ -1782,9 +1571,6 @@ class Shell:
                 break
         now = time.monotonic()
         self.hold_tick(now)
-        if getattr(self, "shadow_due", None) is not None and now >= self.shadow_due:
-            self.shadow_due = None
-            _guard(self.panel.invalidateShadow)
         if not batch:
             if self.tick_fast and not self.panel_shown() and now - self.last_event_t > TICK_REST_AFTER_S:
                 self.set_tick(False)
@@ -1797,8 +1583,6 @@ class Shell:
             if DEBUG and e.get("type") != "level":
                 dlog(f"event {e.get('type')} {e.get('state', '')}")
             hud += self.queues["hud"].push(e)
-            if self.onboarding is not None:
-                self.onboarding.event(e)           # (only while it is open; it keeps what its Try it step needs)
             if e["type"] == "hello":
                 for n in self.notices:
                     hud += self.queues["hud"].push(n)
@@ -1807,7 +1591,11 @@ class Shell:
             if wants_panel(e):
                 self.show_panel(True)              # before the focus: a card's panel must be on screen to be key
             self._do_focus(self.focus.on_event(e))
-            menu = menu or e["type"] in ("mode", "state", "hello", "handoff_mode")
+            if self._back_to_box(e):
+                back = E.event("typing", e["t"], on=True)
+                hud += self.queues["hud"].push(back)
+                self._do_focus(self.focus.on_event(back))
+            menu = menu or e["type"] in ("state", "hello", "typing")
         self._send("hud", hud)
         self._send("ring", ring)
         if menu:
@@ -1839,14 +1627,9 @@ class Shell:
         if c["cmd"] == "layout":
             self.fit(c)
             return
-        if c["cmd"] == "focus":
-            dlog(f"page focus on={c['on']}")
-            self._do_focus(self.focus.on_focus(c["on"]))
-            # the text field opens / closes without a size change (no "layout"): the capsule's edge changes, so
-            # the window shadow is drawn again once the page has painted (owner, 2026-12-15: "weird border")
-            self.shadow_due = time.monotonic() + SHADOW_AFTER_S
-            self.set_tick(True)
-            return
+        if c["cmd"] in ("say", "leave"):           # the app in front has the keyboard again before anything is looked at
+            self.away = c["cmd"] == "leave"
+            self._do_focus(self.focus.leave())
         self.engine.command(c)
 
     def fit(self, c: dict):
@@ -1854,7 +1637,7 @@ class Shell:
         AppKit = self.AppKit
         dlog(f"page layout visible={c.get('visible')} {c.get('width')}x{c.get('height')}")
         if c.get("visible") is False:              # the page shows nothing (not listening): nothing on screen
-            if page_hide_is_stale(self.engine.tr.state, getattr(self.engine.tr, "listening", False)):
+            if page_hide_is_stale(self.engine.tr.state, self.engine.tr.listening or self.engine.tr.texting):
                 dlog("page layout visible=False ignored: the engine is not idle (the page has not seen it yet)")
                 return
             self.show_panel(False)
@@ -1872,12 +1655,6 @@ class Shell:
             return
         W = self.panel.frame().size.width
         rects = mask_rects(c["width"], c["height"], c.get("surfaces") or [], W)
-        if self.glass is not None:
-            self.fit_glass(rects)
-            self.panel.invalidateShadow()
-            if c.get("visible"):
-                self.show_panel(True)
-            return
 
         def draw(rect):
             AppKit.NSColor.blackColor().set()
@@ -1887,91 +1664,8 @@ class Shell:
             return True
         img = AppKit.NSImage.imageWithSize_flipped_drawingHandler_(AppKit.NSMakeSize(W, h), False, draw)
         self.effect.setMaskImage_(img)
-        self.panel.invalidateShadow()
         if c.get("visible"):
             self.show_panel(True)
-
-    def appearance(self) -> str:
-        """"light" or "dark": the panel's effective appearance (the system's: the page sees the same one)."""
-        AppKit = self.AppKit
-        try:
-            best = self.panel.effectiveAppearance().bestMatchFromAppearancesWithNames_(
-                [AppKit.NSAppearanceNameAqua, AppKit.NSAppearanceNameDarkAqua])
-            return "dark" if best == AppKit.NSAppearanceNameDarkAqua else "light"
-        except Exception:
-            return "light"
-
-    def _veil(self, piece, radius: float) -> None:
-        AppKit = self.AppKit
-        veil = GLASS_VEIL[self.appearance()]
-        v = piece.contentView()
-        if v is None:
-            v = AppKit.NSView.alloc().initWithFrame_(piece.bounds())
-            v.setAutoresizingMask_(AppKit.NSViewWidthSizable | AppKit.NSViewHeightSizable)
-            v.setWantsLayer_(True)
-            piece.setContentView_(v)
-        v.layer().setBackgroundColor_(AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(*veil).CGColor())
-        v.layer().setCornerRadius_(radius)
-
-    def fit_glass(self, rects: list) -> None:
-        """One glass piece per page shape, in order (the capsule, then the card). A new piece grows out of the
-        first one (the card out of the capsule); a piece that goes shrinks back into it and is removed."""
-        AppKit, g = self.AppKit, self.glass
-        pieces, inner = g["pieces"], g["inner"]
-        tint = GLASS_TINT[self.appearance()]
-        tint_color = AppKit.NSColor.colorWithSRGBRed_green_blue_alpha_(*tint)
-        frames = [AppKit.NSMakeRect(x, y, w, h) for x, y, w, h, r in rects]
-        visible = self.visible
-
-        def animate(changes, done=None):
-            if not visible:                        # nothing on screen yet: no animation from a stale place
-                changes(None)
-                if done:
-                    done()
-                return
-
-            def group(ctx):
-                ctx.setDuration_(GLASS_ANIM_S)
-                try:
-                    ctx.setTimingFunction_(self.Quartz.CAMediaTimingFunction.functionWithControlPoints____(
-                        0.2, 0.9, 0.25, 1.0))
-                except Exception:
-                    pass
-                ctx.setAllowsImplicitAnimation_(True)
-                changes(ctx)
-            AppKit.NSAnimationContext.runAnimationGroup_completionHandler_(group, done)
-
-        new = []
-        for i, (fr, (x, y, w, h, r)) in enumerate(zip(frames, rects)):
-            if i < len(pieces):
-                p = pieces[i]
-            else:
-                p = g["cls"].alloc().initWithFrame_(pieces[0].frame() if pieces and visible else fr)
-                p.setStyle_(GLASS_STYLE_REGULAR)
-                inner.addSubview_(p)
-                pieces.append(p)
-                new.append(p)
-            p.setCornerRadius_(float(r))
-            if g["tint"] != tint or p in new:
-                p.setTintColor_(tint_color if tint[3] > 0 else None)
-                self._veil(p, float(r))
-        g["tint"] = tint
-        gone = pieces[len(frames):]
-        del pieces[len(frames):]
-        home = frames[0] if frames else None
-
-        def changes(ctx):
-            for p, fr in zip(pieces, frames):
-                (p.animator() if ctx is not None else p).setFrame_(fr)
-            for p in gone:
-                if home is not None:
-                    (p.animator() if ctx is not None else p).setFrame_(home)
-                (p.animator() if ctx is not None else p).setAlphaValue_(0.0)
-
-        def done():
-            for p in gone:
-                p.removeFromSuperview()
-        animate(changes, done if gone else None)
 
     # -- running, stopping
     def shutdown(self) -> None:
@@ -1983,22 +1677,15 @@ class Shell:
         for m in self.monitors + getattr(self, "hold_monitors", []):
             _guard(self.AppKit.NSEvent.removeMonitor_, m)
         self.monitors = []
-        if self.hotkey is not None:
-            self.hotkey.close()
-        if self.type_hotkey is not None:
-            self.type_hotkey.close()
-        if getattr(self, "menu_hotkey", None) is not None:
-            self.menu_hotkey.close()
+        self._close_hotkeys()
         if self.timer is not None:
             self.timer.invalidate()
         if self.settings_win is not None:
             _guard(self.settings_win.shutdown)
-        if self.onboarding is not None:
-            _guard(self.onboarding.shutdown)
         _guard(self.engine.close)
         t = getattr(self.engine, "thread", None)
         if t is not None:
-            t.join(timeout=3.0)                    # a 2B call in flight can take a moment; daemon thread
+            t.join(timeout=3.0)                    # a model call in flight can take a moment; daemon thread
             if t.is_alive():
                 log("the engine is still busy (a model call); quitting anyway")
         for wv in self.views.values():
@@ -2012,27 +1699,23 @@ class Shell:
 
     def run(self):
         app = self.build()
-        ops = getattr(self.engine, "ops", None)
-        if ops is not None and hasattr(ops, "before_keys"):
-            ops.before_keys = self.keys_leave_panel
+        self.engine.ops.before_keys = self.keys_leave_panel
         # Ctrl-C in the terminal: Python runs this at the next timer tick (main thread), then quits cleanly
         signal.signal(signal.SIGINT, lambda *a: self.quit())
-        signal.signal(signal.SIGTERM, lambda *a: self.quit())     # kill / scripts/fastcu-app --stop
+        signal.signal(signal.SIGTERM, lambda *a: self.quit())     # kill
         if DEBUG:                                  # kill -USR1 <pid>: as if the shortcut was pressed
             signal.signal(signal.SIGUSR1, lambda *a: _guard(self.on_shortcut, "debug signal"))
         self.engine.start()
-        if self.settings_win is not None and getattr(self.prefs, "first_run", False):
-            self.handler.performSelector_withObject_afterDelay_("openWelcome:", None, WELCOME_AFTER_S)
         try:
             app.run()
         finally:
             self.shutdown()
 
 
-def run(engine, outbox: "queue.Queue", shortcut: str = DEFAULT_SHORTCUT, type_shortcut: str = "",
-        hold: str = "", prefs=None) -> int:
+def run(engine, outbox: "queue.Queue", shortcut: str = SHORTCUT, hold: str = "", prefs=None,
+        text: str = TEXT_SHORTCUT) -> int:
     """Start the shell (main thread) and the engine (worker thread); returns when the person quits."""
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError("the Mac interface must run on the main thread")
-    Shell(engine, outbox, shortcut=shortcut, type_shortcut=type_shortcut, hold=hold, prefs=prefs).run()
+    Shell(engine, outbox, shortcut=shortcut, hold=hold, prefs=prefs, text=text).run()
     return 0

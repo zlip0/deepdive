@@ -1,17 +1,9 @@
-"""Secrets for the online hand-off: API keys and a ChatGPT sign-in, kept OUT of the settings file.
+"""API keys, kept out of the settings file.
 
-    from fastcu import keychain as K
-    K.store().set(K.ANTHROPIC_KEY, "sk-ant-...")     # the settings window does this
-    K.store().get(K.ANTHROPIC_KEY)                   # -> "sk-ant-..." | None
-    K.mask("sk-ant-api03-abcdef1234")                # -> "sk-ant-…1234" (what the window shows)
-
-On macOS the store is the login Keychain (generic passwords, service "OpenDive"), written and read with Apple's own
-/usr/bin/security tool. The value never appears on a command line: the commands go to `security -i` on its
-standard input, and the value is base64 (no quoting questions). Elsewhere (Linux, the tests) a file next to the
-settings file, readable by its owner only (0600), stands in. Nothing here logs or prints a value.
-
-Environment variables still win where they exist (ANTHROPIC_API_KEY, OPENAI_API_KEY): `key()` looks there first,
-so a developer setup keeps working unchanged.
+On macOS they are in the login Keychain (generic passwords, service "OpenDive"), written and read with Apple's own
+/usr/bin/security tool. A key never appears on a command line: the commands go to `security -i` on its standard input, and
+the value is base64 (no quoting questions). Elsewhere (Linux, the tests) a file next to the settings file, readable by its
+owner only, stands in. Nothing here logs or prints a key. An environment variable (AI_GATEWAY_API_KEY ...) wins.
 """
 from __future__ import annotations
 
@@ -23,18 +15,13 @@ import sys
 import threading
 
 SERVICE = "OpenDive"
-ANTHROPIC_KEY = "anthropic-api-key"
-OPENAI_KEY = "openai-api-key"
-TYPESAFE_KEY = "typesafe-api-key"      # Jev, the cloud computer-use option (fastcu.live.jev)
-CHATGPT = "chatgpt-sign-in"            # JSON: tokens, issued client id, host id, the account's email
-NAMES = (ANTHROPIC_KEY, OPENAI_KEY, TYPESAFE_KEY, CHATGPT)
-ENV = {ANTHROPIC_KEY: "ANTHROPIC_API_KEY", OPENAI_KEY: "OPENAI_API_KEY", TYPESAFE_KEY: "TYPESAFE_API_KEY"}
+ELEVENLABS_KEY = "elevenlabs-api-key"      # Scribe
+VERCEL_KEY = "vercel-api-key"              # DeepSeek
+ENV = {ELEVENLABS_KEY: "ELEVENLABS_API_KEY", VERCEL_KEY: "AI_GATEWAY_API_KEY"}
+NAMES = tuple(ENV)
 SECURITY = "/usr/bin/security"
 NOT_FOUND = 44                         # security's exit status for "the specified item could not be found"
-
-
-PARTS = "parts:"           # a Keychain item that says its value is kept in pieces
-PART_LEN = 900             # base64 characters per piece (well inside `security -i`'s line)
+MAX_LEN = 900                          # base64 characters: `security -i` reads each command into a short line buffer
 
 
 class SecretError(RuntimeError):
@@ -152,16 +139,6 @@ class KeychainStore:
             if name in self.cache:
                 return self.cache[name]
             raw = self._read(name)
-            if raw is not None and raw.startswith(PARTS):
-                # a long value (a ChatGPT sign-in) kept in pieces: "parts:N", then name.part1 .. name.partN
-                try:
-                    n = int(raw[len(PARTS):])
-                except ValueError:
-                    raise SecretError(f"a Keychain item could not be decoded ({name})") from None
-                pieces = [self._read(f"{name}.part{i}") for i in range(1, n + 1)]
-                if any(x is None for x in pieces):
-                    raise SecretError(f"a Keychain item is incomplete ({name})")
-                raw = "b64:" + "".join(x[4:] if x.startswith("b64:") else x for x in pieces)
             value = _decode(raw) if raw is not None else None
             self.cache[name] = value
             return value
@@ -176,18 +153,11 @@ class KeychainStore:
         _check_name(name)
         b64 = base64.b64encode(str(value).encode("utf-8")).decode("ascii")
         with self.lock:
-            if len(b64) <= PART_LEN:
-                writes = [(name, "b64:" + b64)]
-            else:
-                # `security -i` reads each command into a short line buffer: a ChatGPT sign-in (three tokens,
-                # several KB) failed with status 1 on the owner's Mac (12-18). Long values go in pieces.
-                chunks = [b64[i:i + PART_LEN] for i in range(0, len(b64), PART_LEN)]
-                writes = [(f"{name}.part{i}", "b64:" + c) for i, c in enumerate(chunks, 1)]
-                writes.append((name, f"{PARTS}{len(chunks)}"))       # the header last: a reader sees all or the old
-            for account, enc in writes:
-                code = self._write(account, enc)
-                if code != 0:
-                    raise SecretError(f"the Keychain refused to save {name} (status {code})")
+            if len(b64) > MAX_LEN:
+                raise SecretError(f"{name} is too long for a key")
+            code = self._write(name, "b64:" + b64)
+            if code != 0:
+                raise SecretError(f"the Keychain refused to save {name} (status {code})")
             self.cache[name] = str(value)
 
     def delete(self, name: str) -> None:
@@ -196,10 +166,6 @@ class KeychainStore:
             code, _ = self.run(["delete-generic-password", "-s", self.service, "-a", name])
             if code not in (0, NOT_FOUND):
                 raise SecretError(f"the Keychain refused to remove {name} (status {code})")
-            for i in range(1, 100):                   # its pieces, when it was a long value
-                c, _ = self.run(["delete-generic-password", "-s", self.service, "-a", f"{name}.part{i}"])
-                if c != 0:
-                    break
             self.cache[name] = None
 
 
@@ -248,22 +214,6 @@ def key(name: str, env=None, st=None) -> tuple[str | None, str]:
     return (v, st.where) if v else (None, "")
 
 
-def chatgpt_session(st=None) -> dict | None:
-    """The saved ChatGPT sign-in (dict) or None."""
-    st = st or store()
-    try:
-        raw = st.get(CHATGPT)
-    except SecretError:
-        return None
-    if not raw:
-        return None
-    try:
-        d = json.loads(raw)
-    except ValueError:
-        return None
-    return d if isinstance(d, dict) else None
-
-
 def mask(value: str | None) -> str:
     """What the window shows for a saved key: its kind and last 4 characters, never more."""
     if not value:
@@ -271,7 +221,7 @@ def mask(value: str | None) -> str:
     v = str(value)
     if len(v) < 12:
         return "••••"
-    head = next((p for p in ("sk-ant-", "sk-proj-", "sk-") if v.startswith(p)), "")
+    head = next((p for p in ("sk-proj-", "sk-") if v.startswith(p)), "")
     return f"{head}…{v[-4:]}"
 
 
@@ -282,14 +232,8 @@ def looks_like(name: str, value: str) -> str:
         return "Paste a key first."
     if any(c.isspace() for c in v):
         return "A key has no spaces in it."
-    if name == ANTHROPIC_KEY and not v.startswith("sk-ant-"):
-        return "Anthropic keys start with sk-ant-."
-    if name == OPENAI_KEY and v.startswith("sk-ant-"):
-        return "That is an Anthropic key. OpenAI keys start with sk-."
-    if name == OPENAI_KEY and not v.startswith("sk-"):
-        return "OpenAI keys start with sk-."
-    if name == TYPESAFE_KEY and v.startswith("sk-ant-"):
-        return "That is an Anthropic key. Paste your TypeSafe key."
+    if v.startswith("sk-ant-"):
+        return "That is an Anthropic key, which OpenDive doesn't use."
     if len(v) < 20:
         return "That key looks too short."
     return ""

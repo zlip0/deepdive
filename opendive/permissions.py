@@ -1,7 +1,6 @@
 """The macOS permissions OpenDive.app asks for on its first start, and how to check and ask for each.
 
-Accessibility (to click and type) and Screen Recording (to see the screen: owner, 12-17, "this should be in
-onboarding") are always needed; the microphone only when OpenDive listens (not with --no-voice or --voice-file).
+Accessibility (to click and type) and Screen Recording (to see the screen) are always needed; the microphone only when OpenDive listens (not with --no-voice or --voice-file).
 opendive/permissions_window.py shows the ones that are missing and goes on by itself once they are on.
 Automation is not asked for here: macOS asks the first time OpenDive drives an app.
 Screen Recording takes effect when OpenDive starts again: macOS offers "Quit & Reopen" right after the switch.

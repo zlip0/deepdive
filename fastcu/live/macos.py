@@ -1,54 +1,33 @@
-"""The only part of fastcu that ACTS on the Mac: presses, clicks, keys, `open`, `osascript`.
+"""The only part of OpenDive that acts on the Mac: clicks, keys, `open`.
 
-fastcu.mac reads (it never clicks or types); fastcu.live.hands decides what to do with a
-candidate and calls the operations here. Every pyobjc import is lazy, so this module imports on
-Linux; tests run it against the simulated Mac of tests/fake_macos.py.
-
-pyobjc conventions used (pyobjc-framework-ApplicationServices / -Quartz / -Cocoa):
-
-    err        = AXUIElementPerformAction(element, "AXPress")
-    err, names = AXUIElementCopyActionNames(element, None)
-    ev = CGEventCreateKeyboardEvent(None, keycode, True);  CGEventSetFlags(ev, flags);  CGEventPost(kCGHIDEventTap, ev)
-    ev = CGEventCreateMouseEvent(None, kCGEventLeftMouseDown, (x, y), kCGMouseButtonLeft)
-    NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(...)  (media keys)
-
-NOT VERIFIED ON macOS: like fastcu/mac/ax.py, the pyobjc calls follow the documented conventions
-and are only exercised against the simulation. docs/live.md lists what to check first.
+What to do is decided elsewhere (fastcu.live.sight, fastcu.live.hands). Every pyobjc import is lazy; tests run this against
+the simulated Mac of tests/fake_macos.py.
 """
 from __future__ import annotations
 
-import math
-import os
-import shutil
-import struct
 import subprocess
-import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
 
-from ..mac import tree as T
+from ..mac import menus
 
-# US ANSI virtual key codes (Carbon kVK_*): only what the system actions use.
+# US ANSI virtual key codes (Carbon kVK_*)
 KEYCODES = {
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
     "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
     "9": 25, "7": 26, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40,
     "n": 45, "m": 46, "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53,
     "left": 123, "right": 124, "down": 125, "up": 126, "f11": 103,
-    # added for the online agent's key presses (fastcu/agent): Carbon kVK_* codes of the US ANSI layout
     "forward_delete": 117, "home": 115, "end": 119, "page_up": 116, "page_down": 121,
     "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
     "f12": 111, "minus": 27, "equal": 24, "left_bracket": 33, "right_bracket": 30, "quote": 39, "semicolon": 41,
     "backslash": 42, "comma": 43, "slash": 44, "period": 47, "grave": 50,
 }
 FLAGS = {"shift": 1 << 17, "ctrl": 1 << 18, "opt": 1 << 19, "cmd": 1 << 20}
-# NX_KEYTYPE_* (IOKit hidsystem/ev_keymap.h): the media keys of the top row
-MEDIA_KEYS = {"sound_up": 0, "sound_down": 1, "brightness_up": 2, "brightness_down": 3, "mute": 7,
-              "play": 16, "next": 17, "previous": 18, "illumination_up": 21, "illumination_down": 22}
-
-
+FN, PAD = 1 << 23, 1 << 21           # kCGEventFlagMaskSecondaryFn, kCGEventFlagMaskNumericPad
+ARROWS = tuple(KEYCODES[k] for k in ("left", "right", "down", "up"))
+FN_KEYS = tuple(KEYCODES[k] for k in ("forward_delete", "home", "end", "page_up", "page_down", *(f"f{i}" for i in range(1, 13))))
 # Every event this module posts carries this value in its kCGEventSourceUserData field (field 42), so that
 # a listener (the interface's "your input takes control back" monitor, fastcu/ui/mac.py) can tell fastcu's
 # own synthetic key and mouse events from the person's. ASCII "fcu1".
@@ -93,10 +72,6 @@ class PostedEvents:
         with self.lock:
             self.items.append({"t": self.clock(), "kind": kind, "code": code, "flags": flags, "chars": chars,
                                "loc": loc})
-
-    def last_t(self) -> float | None:
-        with self.lock:
-            return self.items[-1]["t"] if self.items else None
 
     def claim(self, kind: str, code: int | None = None, flags: int = 0, chars: str | None = None,
               loc: tuple[float, float] | None = None, now: float | None = None) -> bool:
@@ -152,10 +127,6 @@ def screen_off(Q=None) -> str:
     return ""
 
 
-def screen_locked(Q=None) -> bool:
-    return bool(screen_off(Q))
-
-
 # The hold keys (fastcu.ui.mac HoldToTalk: Control and Option held down to talk) are physically down, as the
 # shell saw it. What is posted meanwhile could arrive with them: a letter as Control-Option-letter, a click as
 # a context menu (not certain, so not relied on). Posting waits for the release; letting go ends the command
@@ -207,6 +178,12 @@ def parse_combo(combo: str) -> tuple[int, int]:
     return KEYCODES[key], flags
 
 
+def own_flags(code: int) -> int:
+    """What a real keyboard sends along with this key by itself. Without it macOS takes no arrow for one of its own shortcuts, such as
+    the one for Mission Control."""
+    return FN | PAD if code in ARROWS else FN if code in FN_KEYS else 0
+
+
 def utf16_chunks(text: str, units: int = 20) -> list[str]:
     """`text` cut into pieces of at most `units` UTF-16 code units, never inside a character."""
     out, cur, n = [], "", 0
@@ -221,74 +198,13 @@ def utf16_chunks(text: str, units: int = 20) -> list[str]:
     return out
 
 
-# ---------------------------------------------------------------- screenshots (the online agent, fastcu/agent)
-
-# The computer-use toolset's image limits for Claude Opus 4.7 and later (claude-api skill,
-# shared/vision-coordinates.md; the API rejects a larger screenshot, it does not downscale it).
-SHOT_MAX_EDGE, SHOT_MAX_TOKENS = 2576, 4784
-
-
-class ScreenshotError(RuntimeError):
-    """The screenshot could not be taken (permission, the tool failed); the message says why."""
-
-
-@dataclass(frozen=True)
-class Shot:
-    """One screenshot of the main display as sent to the model: PNG bytes at width x height pixels, and the
-    display's size in points. Model pixel (x, y) -> screen point (x / scale_x, y / scale_y); the main display's
-    top-left is (0, 0) in the global top-left-origin coordinates that CGEvent clicks use."""
-    png: bytes
-    width: int
-    height: int
-    points_w: float
-    points_h: float
-
-    @property
-    def scale_x(self) -> float:
-        return self.width / self.points_w
-
-    @property
-    def scale_y(self) -> float:
-        return self.height / self.points_h
-
-
-def fit_size(width: int, height: int, max_edge: int = SHOT_MAX_EDGE, max_tokens: int = SHOT_MAX_TOKENS) -> tuple[int, int]:
-    """The largest aspect-preserving size within the image limits (the claude-api skill's `resized_size`:
-    ceil(w/28) * ceil(h/28) visual tokens, each side padded to a multiple of 28 within the edge limit)."""
-    def fits(w, h):
-        return (math.ceil(w / 28) * 28 <= max_edge and math.ceil(h / 28) * 28 <= max_edge
-                and math.ceil(w / 28) * math.ceil(h / 28) <= max_tokens)
-    if fits(width, height):
-        return width, height
-    if height > width:
-        h, w = fit_size(height, width, max_edge, max_tokens)
-        return w, h
-    aspect = width / height
-    lo, hi = 1, width
-    while lo + 1 < hi:
-        mid = (lo + hi) // 2
-        if fits(mid, max(round(mid / aspect), 1)):
-            lo = mid
-        else:
-            hi = mid
-    return lo, max(round(lo / aspect), 1)
-
-
-def to_points(x: float, y: float, shot: Shot) -> tuple[float, float]:
-    """A model coordinate (pixels of `shot`) -> global screen points (clamped to the screenshot)."""
-    x = min(max(float(x), 0.0), shot.width - 1.0)
-    y = min(max(float(y), 0.0), shot.height - 1.0)
-    return round(x / shot.scale_x, 1), round(y / shot.scale_y, 1)
-
-
-def png_size(data: bytes) -> tuple[int, int] | None:
-    """(width, height) from a PNG's IHDR chunk; None if it is not a PNG."""
-    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
-        return None
-    return struct.unpack(">II", data[16:24])
-
-
 MOUSE_BUTTONS = ("left", "right")
+
+
+# what takes a click as a whole, whatever it is made of
+PARTS = frozenset(("AXButton", "AXCell", "AXCheckBox", "AXComboBox", "AXDisclosureTriangle", "AXIncrementor", "AXLink", "AXMenuBarItem",
+                   "AXMenuButton", "AXMenuItem", "AXPopUpButton", "AXRadioButton", "AXRow", "AXSearchField", "AXSlider", "AXStepper",
+                   "AXTextArea", "AXTextField"))
 
 
 class MacOps:
@@ -298,6 +214,7 @@ class MacOps:
         self.reader = reader
         self.ax = reader.ax
         self.AS = reader.ax.AS
+        self._browsers: set | None = None
 
     # -- reading (what the executors check before and after acting)
     def front(self) -> dict | None:
@@ -306,39 +223,38 @@ class MacOps:
     def attr(self, el, name: str):
         return self.ax.attr(el, name)
 
-    def action_names(self, el) -> list[str]:
-        try:
-            err, names = self.AS.AXUIElementCopyActionNames(el, None)
-        except Exception:
-            return []
-        return [str(n) for n in (names or [])] if err == 0 else []
-
     def focused_element(self, pid: int):
         return self.ax.attr_raw(self.ax.app_element(pid), "AXFocusedUIElement")
 
-    def menu_item(self, pid: int, path: list[str]):
-        """Find a menu item again by its titles ("File", "New Folder"): the bar's top item, then
-        each title inside its AXMenu. None when any title is not there (the menu changed)."""
-        node = self.ax.attr_raw(self.ax.app_element(pid), "AXMenuBar")
-        for depth, title in enumerate(path):
-            if node is None:
+    def thing_at(self, pid: int, x: float, y: float) -> dict | None:
+        """What the app has at this point of the screen: {"role", "label", "frame", "part"}. part: the (role, frame) of the
+        button, row, field ... this is a part of, or None."""
+        try:
+            el = self.ax.at(pid, x, y)
+            if el is None:
                 return None
-            kids = self.ax.attr_raw(node, T.CHILDREN) or []
-            if depth > 0:                       # an item's submenu is its AXMenu child
-                menus = [k for k in kids if self.ax.attr(k, "AXRole") == "AXMenu"]
-                kids = (self.ax.attr_raw(menus[0], T.CHILDREN) or []) if menus else []
-            found = None
-            for k in kids:
-                t = T.clean(self.ax.attr(k, "AXTitle") or "")
-                if t == title or (depth == 0 and title == "Apple" and not t):
-                    found = k
+            label = next((s for n in ("AXTitle", "AXDescription", "AXPlaceholderValue", "AXValue")
+                          if isinstance(s := self.attr(el, n), str) and s.strip()), "")
+            from .hands import frame_of
+            thing = {"role": self.attr(el, "AXRole"), "label": label.strip()[:60], "frame": frame_of(self, el), "part": None}
+            for _ in range(8):
+                role = self.attr(el, "AXRole")
+                if role in PARTS and (frame := frame_of(self, el)):
+                    thing["part"] = (role, frame)
                     break
-            node = found
-        return node
+                el = self.attr(el, "AXParent")
+                if el is None or role in ("AXWindow", "AXWebArea"):
+                    break
+            return thing
+        except Exception:                          # noqa: BLE001 - an app that tells nothing
+            return None
 
-    # -- acting
-    def running_apps(self) -> list[dict]:
-        return self.reader.running_apps()
+    def commands(self, pid: int) -> list:
+        """The commands in the menus of this app (fastcu.mac.menus)."""
+        return menus.read(self.ax, self.ax.app_element(pid))
+
+    def press_command(self, el) -> int | str:
+        return self.ax.press(el)
 
     def app_element(self, pid: int):
         return self.ax.app_element(pid)
@@ -347,15 +263,22 @@ class MacOps:
         """Several attributes of one element in one round trip."""
         return self.ax.attrs(el, names)
 
-    def perform(self, el, action: str = "AXPress") -> int:
-        why = screen_off()
-        if why:
-            raise ScreenLocked("press", why)
-        try:
-            return int(self.AS.AXUIElementPerformAction(el, action))
-        except Exception:
-            return -25200
+    # -- what an app is, as macOS has it (no list of names)
+    def is_browser(self, front: dict) -> bool:
+        """Can it open web pages?"""
+        if self._browsers is None:
+            self._browsers = self._registered()
+        return bool(front.get("bundle_id")) and front["bundle_id"] in self._browsers
 
+    @staticmethod
+    def _registered() -> set[str]:
+        """The bundle ids of the apps registered to open a web address."""
+        import AppKit
+        urls = AppKit.NSWorkspace.sharedWorkspace().URLsForApplicationsToOpenURL_(AppKit.NSURL.URLWithString_("https://example.com"))
+        bundles = [AppKit.NSBundle.bundleWithURL_(u) for u in urls or []]
+        return {str(b.bundleIdentifier()) for b in bundles if b is not None and b.bundleIdentifier()}
+
+    # -- acting
     def set_attr(self, el, name: str, value) -> int | str:
         why = screen_off()
         if why:
@@ -372,15 +295,8 @@ class MacOps:
     def run(self, argv: list[str], timeout: float = 15.0) -> subprocess.CompletedProcess:
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
 
-    def osascript(self, script: str, js: bool = False, timeout: float = 15.0) -> subprocess.CompletedProcess:
-        why = screen_off()
-        if why:
-            raise ScreenLocked("run a script", why)
-        argv = ["/usr/bin/osascript"] + (["-l", "JavaScript"] if js else []) + ["-e", script]
-        return self.run(argv, timeout=timeout)
-
     def _quartz(self):
-        import Quartz                       # pyobjc-framework-Quartz (requirements-mac.txt)
+        import Quartz                       # pyobjc-framework-Quartz
         return Quartz
 
     def click(self, x: float, y: float) -> None:
@@ -391,33 +307,15 @@ class MacOps:
             post(Q, ev, "mouse" if kind == Q.kCGEventLeftMouseDown else None, loc=(float(x), float(y)))
             time.sleep(0.02)
 
-    def screen_size(self) -> tuple[float, float]:
-        Q = self._quartz()
-        b = Q.CGDisplayBounds(Q.CGMainDisplayID())
-        return float(b.size.width), float(b.size.height)
-
-    def set_window_frame(self, win, pos=None, size=None) -> int | str:
-        """Move and/or resize a window through its AXPosition / AXSize (top-left origin, points)."""
-        why = screen_off()
-        if why:
-            raise ScreenLocked("move a window", why)
-        Q, AS, err = self._quartz(), self.AS, 0
-        if size is not None:
-            err = self.ax.set_attr(win, "AXSize", AS.AXValueCreate(AS.kAXValueCGSizeType, Q.CGSize(*size))) or err
-        if pos is not None:
-            err = self.ax.set_attr(win, "AXPosition", AS.AXValueCreate(AS.kAXValueCGPointType, Q.CGPoint(*pos))) or err
-        return err
-
     def key(self, combo: str) -> None:
         code, flags = parse_combo(combo)
         Q = self._quartz()
         for down in (True, False):
             ev = Q.CGEventCreateKeyboardEvent(None, code, down)
-            Q.CGEventSetFlags(ev, flags)
+            Q.CGEventSetFlags(ev, flags | own_flags(code))
             post(Q, ev, "key" if down else None, code, flags)
             time.sleep(0.02)
 
-    # -- live text (fastcu.live.hands LiveText). NOT VERIFIED ON macOS; docs/live.md "Live text", Mac checklist.
     def type_text(self, text: str) -> None:
         """Type unicode text into whatever has the keyboard focus: key-down/up events of virtual key 0 that
         carry the text (CGEventKeyboardSetUnicodeString), at most 20 UTF-16 units per event, no modifier
@@ -430,16 +328,6 @@ class MacOps:
                 Q.CGEventSetFlags(ev, 0)
                 Q.CGEventKeyboardSetUnicodeString(ev, n, chunk)
                 post(Q, ev, "key" if down else None, 0, 0, chunk)
-                time.sleep(0.004)
-
-    def backspace(self, n: int) -> None:
-        """`n` presses of Delete (backspace) at the caret."""
-        Q = self._quartz()
-        for _ in range(n):
-            for down in (True, False):
-                ev = Q.CGEventCreateKeyboardEvent(None, KEYCODES["delete"], down)
-                Q.CGEventSetFlags(ev, 0)
-                post(Q, ev, "key" if down else None, KEYCODES["delete"], 0)
                 time.sleep(0.004)
 
     def selection(self, el) -> tuple[int, int] | None:
@@ -457,30 +345,9 @@ class MacOps:
         except Exception:
             return None
 
-    def terminal_busy(self) -> bool | None:
-        """Is a command running in the selected tab of Terminal's front window? None when it cannot be read."""
-        try:
-            r = self.osascript('tell application "Terminal" to get busy of selected tab of front window', timeout=5)
-        except Exception:
-            return None
-        out = (r.stdout or "").strip().lower()
-        return {"true": True, "false": False}.get(out) if r.returncode == 0 else None
-
     def wait(self, s: float) -> None:
         time.sleep(s)
 
-    def media_key(self, name: str) -> None:
-        """A top-row media key (volume, brightness, play ...), as the keyboard sends it."""
-        key = MEDIA_KEYS[name]
-        import AppKit
-        Q = self._quartz()
-        for flag, state in ((0xA00, 0xA), (0xB00, 0xB)):
-            ev = AppKit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(
-                14, (0, 0), flag, 0, 0, None, 8, (key << 16) | (state << 8), -1)
-            post(Q, ev.CGEvent(), tap=0)              # system-defined events: not watched by the monitors
-            time.sleep(0.02)
-
-    # -- the online agent (fastcu/agent). NOT VERIFIED ON macOS; docs/handoff.md "Mac checklist".
     def mouse_click(self, x: float, y: float, button: str = "left", count: int = 1, flags: int = 0) -> None:
         """`count` clicks of `button` ("left" | "right") at global point (x, y), with modifier `flags` held
         (FLAGS values). A double click sets kCGMouseEventClickState 1 then 2 so apps see one double click.
@@ -500,25 +367,30 @@ class MacOps:
                 post(Q, ev, "mouse" if kind == down else None, loc=loc)
                 time.sleep(0.02)
 
+    def drag(self, start, end, flags: int = 0) -> None:
+        """Press at `start`, move to `end` in small steps (apps start a drag only after a few points), let go there."""
+        Q = self._quartz()
+        (x0, y0), (x1, y1) = start, end
+
+        def send(kind, x, y, record=None):
+            ev = Q.CGEventCreateMouseEvent(None, kind, (float(x), float(y)), Q.kCGMouseButtonLeft)
+            Q.CGEventSetFlags(ev, flags)
+            post(Q, ev, record, loc=(float(x), float(y)))
+        self.mouse_move(x0, y0)
+        time.sleep(0.05)
+        send(Q.kCGEventLeftMouseDown, x0, y0, "mouse")
+        try:
+            time.sleep(0.12)
+            for i in range(1, 21):
+                send(Q.kCGEventLeftMouseDragged, x0 + (x1 - x0) * i / 20, y0 + (y1 - y0) * i / 20)
+                time.sleep(0.015)
+            time.sleep(0.15)                       # what is under it opens up or lights up
+        finally:
+            send(Q.kCGEventLeftMouseUp, x1, y1)
+
     def mouse_move(self, x: float, y: float) -> None:
         Q = self._quartz()
         post(Q, Q.CGEventCreateMouseEvent(None, Q.kCGEventMouseMoved, (float(x), float(y)), Q.kCGMouseButtonLeft))
-
-    def scroll(self, x: float | None, y: float | None, direction: str, amount: int, flags: int = 0) -> None:
-        """`amount` wheel clicks (lines) up / down / left / right, after moving the pointer to (x, y) if given."""
-        Q = self._quartz()
-        if x is not None and y is not None:
-            self.mouse_move(x, y)
-            time.sleep(0.02)
-        n = max(1, min(int(amount), 50))
-        dy = {"up": n, "down": -n}.get(direction, 0)
-        dx = {"left": n, "right": -n}.get(direction, 0)
-        if not (dx or dy):
-            raise ValueError(f"no scroll direction {direction!r}")
-        ev = Q.CGEventCreateScrollWheelEvent(None, getattr(Q, "kCGScrollEventUnitLine", 1), 2, dy, dx)
-        if flags:
-            Q.CGEventSetFlags(ev, flags)
-        post(Q, ev)
 
     def scroll_by(self, x: float | None, y: float | None, direction: str, points: float, steps: int = 10) -> None:
         """Scroll about `points` up / down / left / right as `steps` small pixel-unit wheel events (a trackpad
@@ -541,33 +413,3 @@ class MacOps:
                 ev = Q.CGEventCreateScrollWheelEvent(None, unit, 2, 0, sign * each)
             post(Q, ev)
             time.sleep(0.012)
-
-    def screenshot(self) -> Shot:
-        """The main display as PNG at its size in points, fitted to the model's image limits (fit_size).
-        Needs the Screen Recording permission (checked first with CGPreflightScreenCaptureAccess when the call
-        exists: no prompt). Uses /usr/sbin/screencapture (-x: no sound, -m: main display only) and /usr/bin/sips
-        to resize, in a private temporary folder that is removed at once: nothing is kept on disk."""
-        Q = self._quartz()
-        pre = getattr(Q, "CGPreflightScreenCaptureAccess", None)
-        if pre is not None and not pre():
-            raise ScreenshotError("Screen Recording permission is missing (System Settings > Privacy & Security > "
-                                  "Screen & System Audio Recording: add the app that runs fastcu, then restart it)")
-        b = Q.CGDisplayBounds(Q.CGMainDisplayID())
-        pw, ph = float(b.size.width), float(b.size.height)
-        tw, th = fit_size(int(round(pw)), int(round(ph)))
-        d = tempfile.mkdtemp(prefix="fastcu-shot-")
-        try:
-            raw, out = os.path.join(d, "raw.png"), os.path.join(d, "shot.png")
-            r = self.run(["/usr/sbin/screencapture", "-x", "-m", "-t", "png", raw], timeout=15)
-            if r.returncode != 0 or not os.path.exists(raw):
-                raise ScreenshotError("screencapture failed: " + ((r.stderr or "").strip()[:160] or f"exit {r.returncode}"))
-            r = self.run(["/usr/bin/sips", "-z", str(th), str(tw), raw, "--out", out], timeout=15)
-            if r.returncode != 0 or not os.path.exists(out):
-                raise ScreenshotError("sips could not resize the screenshot: " + (r.stderr or "").strip()[:160])
-            with open(out, "rb") as f:
-                data = f.read()
-        finally:
-            shutil.rmtree(d, ignore_errors=True)
-        if png_size(data) != (tw, th):
-            raise ScreenshotError(f"the screenshot is {png_size(data)}, expected {(tw, th)}")
-        return Shot(data, tw, th, pw, ph)

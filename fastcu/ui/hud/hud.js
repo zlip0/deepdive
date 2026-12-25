@@ -1,18 +1,12 @@
-/* OpenDive HUD v4 (Frosted): a frosted capsule (level meter + a one-line caption) and, only when one is needed, a compact
-   confirmation card above it. Driven only by engine events. The computer is the stage: what an action does
-   is seen in the app it acts on (and as a ring at its target, ring.js), not listed here.
+/* The capsule at the bottom of the screen (a level meter and one line of text; in text mode, a text box) and, above it, the bubble with what OpenDive says
+   and the card with a question. Driven only by engine events (fastcu/ui/events.py). What an action does is seen in the app it
+   acts on, and as a ring at its target (ring.js).
 
-     window.fastcu.onEvent(e)     the engine (or the demo player) calls this for every event (fastcu/ui/events.py)
-     window.fastcu.send(cmd)      the page's only way out: one command dict, through the bridge:
-                                    WKWebView: window.webkit.messageHandlers.fastcu.postMessage(cmd)
-                                    otherwise: window.fastcu.bridge(cmd) if set (the demo), else dropped
-     window.fastcu.listen(fn)     other parts of the page (the ring) get every event too
-     window.fastcu.tick(ms)       time, for the few delayed things (lingering, clearing); real time by default,
-                                  the demo drives it with a virtual clock (fastcu.useVirtualClock())
-     window.fastcu.typeInput()    the Mac shell (type shortcut, menu): turn the caption into the text field
+     window.fastcu.onEvent(e)     every event arrives here
+     window.fastcu.send(cmd)      the only way out: one command, through window.webkit.messageHandlers.fastcu (or fastcu.bridge)
+     window.fastcu.tick(ms)       time, for what is delayed; real time unless fastcu.noAutoClock is set (tests)
 
-   No network requests, no external code. Nothing here confirms anything on its own: a confirmation is answered
-   only by the person (button, Return, Escape) and the card has no timer. */
+   Nothing here goes to the network, and nothing is confirmed by a timer: only the person answers a card. */
 (function () {
   "use strict";
   var fastcu = (window.fastcu = window.fastcu || {});
@@ -21,7 +15,6 @@
   // ------------------------------------------------------------------ time
   var tasks = [];
   var nowMs = 0;
-  var timer = null;
   fastcu.now = function () { return nowMs; };
   fastcu.later = function (ms, fn) { var t = { at: nowMs + ms, fn: fn }; tasks.push(t); return t; };
   fastcu.cancel = function (t) { if (t) t.fn = null; };
@@ -40,13 +33,10 @@
   };
   function realClock() {
     var t0 = performance.now() - nowMs;
-    timer = setInterval(function () { fastcu.tick(performance.now() - t0); }, 30);
+    setInterval(function () { fastcu.tick(performance.now() - t0); }, 30);
   }
-  fastcu.useVirtualClock = function () { if (timer) clearInterval(timer); timer = null; };
 
   // ------------------------------------------------------------------ bridge
-  var listeners = [];
-  fastcu.listen = function (fn) { listeners.push(fn); };
   fastcu.send = function (cmd) {
     var c = Object.assign({ v: V }, cmd);
     try {
@@ -62,9 +52,6 @@
     if (typeof e === "string") e = JSON.parse(e);
     if (!e || e.v !== V || !e.type) return;
     if (hud) hud.handle(e);
-    for (var i = 0; i < listeners.length; i++) {
-      try { listeners[i](e); } catch (err) { if (window.console) console.error(err); }
-    }
   };
 
   // ------------------------------------------------------------------ helpers
@@ -77,34 +64,31 @@
   function text(tag, cls, s) { var n = el(tag, cls); n.textContent = s; return n; }
   // an address, a URL or a path keeps its case ("sam@example.com" is not "Sam@example.com")
   function cap(s) { return s && !/[@/]|^[a-z0-9-]+\.[a-z]{2,}\b/.test(s) ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
-  function lower(s) { return s && /^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s; }
-  function brief(s) { var i = s.lastIndexOf(" › "); return i >= 0 ? s.slice(i + 3) : lower(s); }   // "Choose Finder › Empty Trash…"
-  function clip(s, n) { s = String(s || ""); return s.length <= n ? s : s.slice(0, n - 1).replace(/\s+$/, "") + "…"; }
   var MSG_MS = 3000, MSG_MIN_MS = 1400, MSG_BEAT_MS = 1400, HIDE_MS = 260, CAPTION_HOLD_MS = 1600;
-  var LOCAL_NOTE = "This needs an online model. Turn on hand-off in Settings.";
-  var AGENT_END = { done: "Done", shown: "Shown, nothing done", stopped: "Stopped", declined: "Cancelled",
-                    limit: "Stopped at the limit", refused: "The model declined", max_tokens: "Answer cut off",
-                    failed: "Couldn’t finish" };
+  var AGENT_END = { done: "Done", shown: "Shown, nothing done", stopped: "Stopped", failed: "Couldn’t finish" };
+  // how long the bubble stays: time to notice it, plus time to read it
+  function readingMs(s) { return Math.min(16000, 2600 + 62 * s.length); }
 
   // ------------------------------------------------------------------ the HUD
   function HUD(mount) {
     this.mount = mount;
     this.mode = "act";
-    this.voice = true;                     // hello.voice === false: typed input only
     this.state = "idle";
     this.shownState = "idle";
     this.words = [];
     this.actions = {};
     this.card = null;
+    this.typing = false;                   // text mode
     this.inCommand = false;
     this.lastEsc = -1e9;
     this.msg = null;                       // the one-line message that has the caption's place now
     this.queue = [];                       // messages waiting for it
-    this.sticky = null;                    // the online agent's current step (stays until the agent is done)
+    this.sticky = null;                    // what the reasoning model does now (stays until it is done)
     this.agent = null;
-    this.typeMode = false;
+    this.bubble = null;                    // what OpenDive says now
     this.shown = false;                    // on screen (the shell hides its panel when false)
-    this.seen = {};                        // error messages already shown (the shell repeats its notices)
+    this.capShown = false;                 // the capsule itself (the bubble can be there without it)
+    this.seen = {};                        // errors already shown (the shell repeats its notices)
     this.build();
   }
 
@@ -114,12 +98,12 @@
     root.setAttribute("aria-label", "OpenDive");
     root.setAttribute("data-visible", "false");
     root.innerHTML =
+      '<div class="fc-bubble-wrap"><div class="fc-bubble fc-surface" role="status" aria-live="polite"></div></div>' +
       '<div class="fc-card-wrap"><div class="fc-card fc-surface" role="alertdialog" aria-modal="false"></div></div>' +
       '<div class="fc-cap fc-surface" data-state="idle" data-line="caption">' +
       '  <div class="fc-orb" aria-hidden="true"><i></i><i></i><i></i><i></i></div>' +
-      '  <div class="fc-line"><div class="fc-words"></div><div class="fc-ph"></div><div class="fc-msg"></div>' +
-      '    <input class="fc-input" type="text" spellcheck="false" autocomplete="off" autocapitalize="off" ' +
-      '       aria-label="Type a command" placeholder="Type a command" tabindex="-1"></div>' +
+      '  <div class="fc-line"><div class="fc-words"></div><div class="fc-ph"></div><div class="fc-msg"></div></div>' +
+      '  <textarea class="fc-input" rows="1" maxlength="20000" aria-label="Tell OpenDive what to do"></textarea>' +
       '  <span class="fc-tag" hidden></span>' +
       '  <button class="fc-stop" type="button" title="Stop" aria-label="Stop"><i></i></button>' +
       '  <div class="fc-sr" aria-live="polite"></div>' +
@@ -139,16 +123,24 @@
     this.live = q(".fc-sr");
     this.cardWrap = q(".fc-card-wrap");
     this.cardEl = q(".fc-card");
+    this.bubbleWrap = q(".fc-bubble-wrap");
+    this.bubbleEl = q(".fc-bubble");
     var self = this;
-    this.stopBtn.addEventListener("click", function (ev) { ev.stopPropagation(); fastcu.send({ cmd: "stop" }); });
-    this.cap.addEventListener("click", function (ev) {
-      if (ev.target.closest(".fc-stop")) return;
-      self.enterType();
+    this.stopBtn.addEventListener("click", function () { fastcu.send({ cmd: "stop" }); });
+    this.bubbleEl.addEventListener("click", function () { self.closeBubble(); self.sync(); });
+    this.bubbleEl.addEventListener("mouseenter", function () { fastcu.cancel(self.bubbleTask); });       // being read: it stays
+    this.bubbleEl.addEventListener("mouseleave", function () { if (self.bubble) self.bubbleFor(1600); });
+    this.input.addEventListener("input", function () {
+      var some = self.input.value !== "";
+      if (some && !self.drafting) fastcu.send({ cmd: "draft" });
+      self.drafting = some;
+      self.growInput();
     });
-    this.input.addEventListener("keydown", function (ev) { self.onInputKey(ev); });
-    // the Mac shell lets its panel be the key window only while it needs the keyboard (this field, the card)
-    this.input.addEventListener("focus", function () { self.reportFocus(true); });
-    this.input.addEventListener("blur", function () { self.reportFocus(false); if (self.voice) self.leaveType(); });
+    this.cap.addEventListener("mousedown", function (ev) {      // anywhere on the capsule is in the box
+      if (!self.typing || ev.target === self.input || self.stopBtn.contains(ev.target)) return;
+      ev.preventDefault();
+      self.input.focus();
+    });
     document.addEventListener("keydown", function (ev) { self.onKey(ev); });
     this.sync();
     if (window.ResizeObserver) {
@@ -160,7 +152,8 @@
   HUD.prototype.reportLayout = function () {
     if (!document.documentElement.classList.contains("fc-native")) return;
     var root = this.root, surfaces = [];
-    var parts = [this.cap, this.cardWrap.classList.contains("open") ? this.cardEl : null];
+    // (the bubble draws its own material, so that it can move and fade as one: the shell only makes room for it)
+    var parts = [this.capShown ? this.cap : null, this.cardWrap.classList.contains("open") ? this.cardEl : null];
     parts.forEach(function (n) {             // layout boxes (offset*), not the boxes of a transition in flight
       if (!n || n.offsetHeight <= 1) return;
       var rad = Math.min(parseFloat(getComputedStyle(n).borderTopLeftRadius) || 0, n.offsetHeight / 2);   // the glass piece's corner radius
@@ -171,57 +164,54 @@
                   visible: this.shown, fading: !!(this.shown && this.hideTask) });
   };
 
-  HUD.prototype.reportFocus = function (on) {
-    if (document.documentElement.classList.contains("fc-native")) fastcu.send({ cmd: "focus", on: on });
-  };
-
-  // ------------------------------------------------------------------ typed input (Spotlight-like)
-  // The caption becomes a text field; Return sends the whole command (its words, then the end); Escape
-  // leaves the field. The words are sent together on purpose: once fastcu starts acting the keyboard goes
-  // back to the front app, so a command sent word by word could lose its tail to that app.
-  HUD.prototype.enterType = function () {
-    if (this.card) return;
-    if (!this.typeMode) { this.typeMode = true; this.sync(); }
-    if (document.activeElement !== this.input) { try { this.input.focus({ preventScroll: true }); } catch (err) { this.input.focus(); } }
-  };
-
-  HUD.prototype.leaveType = function () {
-    if (!this.typeMode) return;
-    this.typeMode = false;
-    this.input.value = "";
-    if (document.activeElement === this.input) this.input.blur();
-    this.sync();
-  };
-
-  HUD.prototype.onInputKey = function (ev) {
-    if (ev.key !== "Enter" || ev.isComposing) return;
-    ev.preventDefault();
-    if (this.card) return;                 // Return answers the card (onKey), never sends a command under it
-    var v = this.input.value.trim();
-    ev.stopPropagation();
-    if (!v) return;
-    fastcu.send({ cmd: "word", text: v });
-    fastcu.send({ cmd: "end" });
-    this.input.value = "";
-    if (this.voice) this.leaveType(); else this.input.blur();
-  };
-
   HUD.prototype.onKey = function (ev) {
-    if (ev.repeat) return;
-    if (ev.key === "Escape") {
+    if (ev.repeat || ev.isComposing) {
+      if (ev.key === "Enter" && !ev.isComposing && this.typing && !ev.shiftKey) ev.preventDefault();
+      return;
+    }
+    if (this.typing && ev.key === "Escape") {      // the keyboard goes back to the app in front; what was written stays
+      ev.preventDefault();
+      if (this.card) this.answer("no"); else fastcu.send({ cmd: "leave" });
+    } else if (this.typing && ev.key === "Enter") {
+      if (ev.shiftKey) return;                     // a new line
+      ev.preventDefault();
+      if (this.input.value.trim()) this.submit(); else this.answer("yes");       // (to a card, if there is one)
+    } else if (ev.key === "Escape") {
       var t = fastcu.now();
       if (this.card) this.answer("no");
-      else if (this.typeMode || document.activeElement === this.input) {
-        var quiet = !this.voice && !this.inCommand && (this.state === "listening" || this.state === "idle");
-        if (this.voice) this.leaveType(); else { this.input.value = ""; this.input.blur(); }
-        if (quiet) fastcu.send({ cmd: "listen", on: false });   // typed input only: Escape puts the capsule away
-      }
       if (t - this.lastEsc < 500) { fastcu.send({ cmd: "stop" }); this.lastEsc = -1e9; } else this.lastEsc = t;
       ev.preventDefault();
     } else if (ev.key === "Enter" && this.card && this.card.armed) {
       ev.preventDefault();
       this.answer("yes");
     }
+  };
+
+  // ------------------------------------------------------------------ text mode
+  HUD.prototype.on_typing = function (e) {
+    this.typing = e.on;
+    this.cap.classList.toggle("typing", e.on);
+    this.stopBtn.title = e.on ? "Stop and forget" : "Stop";
+    if (e.on) { this.input.focus({ preventScroll: true }); return; }
+    this.input.blur();
+    this.setInput("");
+  };
+
+  HUD.prototype.submit = function () {
+    fastcu.send({ cmd: "say", text: this.input.value });
+    this.setInput("");
+  };
+
+  HUD.prototype.setInput = function (s) {
+    this.input.value = s;
+    this.drafting = false;
+    this.growInput();
+  };
+
+  HUD.prototype.growInput = function () {          // as high as what is written in it (hud.css says how high at most)
+    this.input.style.height = "";
+    if (this.input.value) this.input.style.height = this.input.scrollHeight + "px";
+    this.reportLayout();
   };
 
   // ------------------------------------------------------------------ events
@@ -239,14 +229,9 @@
     this.sticky = this.agent = null;
     this.inCommand = false;
     this.mode = e.mode;
-    this.voice = e.voice !== false;
+    if (this.typing) this.on_typing({ on: false });
+    this.closeBubble();
     this.seen = {};
-    this.helloAt = fastcu.now();
-    if (this.typeMode && this.voice) this.leaveType();
-  };
-
-  HUD.prototype.on_mode = function (e) {
-    if (!e.pending) this.mode = e.mode;
   };
 
   HUD.prototype.on_state = function (e) {
@@ -254,14 +239,14 @@
     this.state = e.state;
     fastcu.cancel(this.stateTask);
     if (e.state === "stopped") {
-      var busy = this.inCommand || this.card || this.agent || this.msg || /acting|typing|thinking|confirming/.test(prev);
-      var typed = this.typingLive;
+      var busy = this.inCommand || this.card || this.agent || this.msg || /acting|thinking|confirming/.test(prev);
       this.queue = [];
       this.endMsg(true);
       this.sticky = this.agent = null;
       this.closeCard();
+      this.closeBubble();
       this.clearWords();
-      if (busy) this.message("Stopped", { ms: MSG_MIN_MS, sub: typed ? "what was typed stays" : "" });
+      if (busy) this.message("Stopped", { ms: MSG_MIN_MS });
       this.showState("stopped");
     } else if (e.state === "thinking") {   // shown only if it lasts: no flicker for quick calls
       this.stateTask = fastcu.later(120, function () { self.thinkingSince = fastcu.now(); self.showState("thinking"); self.sync(); });
@@ -272,8 +257,6 @@
     } else {
       this.showState(e.state);
     }
-    if (e.state === "listening" && !this.voice && !this.typeMode) this.typeMode = true;   // nothing to listen with: the field
-    if (e.state === "idle" && this.typeMode && !this.voice) { this.typeMode = false; this.input.value = ""; this.input.blur(); }
   };
 
   HUD.prototype.showState = function (s) {
@@ -296,10 +279,9 @@
     if (e.phase === "start") {
       this.clearWords();
       this.inCommand = true;
-      this.typingLive = false;
+      if (this.bubble && this.bubble.kind !== "question") this.closeBubble();      // a question stays until it is answered
     } else {
       this.inCommand = false;
-      this.typingLive = false;
       if (e.stopped) { this.clearWords(); return; }
       this.clearTask = fastcu.later(CAPTION_HOLD_MS, function () {
         self.wordsEl.classList.add("fading");
@@ -325,7 +307,7 @@
   HUD.prototype.fitLine = function () {
     var over = Math.max(0, Math.ceil(this.wordsEl.offsetWidth + 8 - this.line.clientWidth));
     this.wordsEl.style.transform = over ? "translateX(" + (-over) + "px)" : "";
-    this.line.classList.toggle("overflow", over > 0 && !this.msg && !this.sticky && !this.typeMode);
+    this.line.classList.toggle("overflow", over > 0 && !this.msg && !this.sticky);
   };
 
   HUD.prototype.clearWords = function () {
@@ -337,64 +319,27 @@
     this.line.classList.remove("overflow");
   };
 
-  HUD.prototype.on_step = function () { };
-
   HUD.prototype.on_action = function (e) {
-    var a = this.actions[e.id], self = this;
-    if (a) { a.data = e; return; }
-    this.actions[e.id] = { data: e, result: null, typing: false, wouldAsk: false, text: "" };
-    var w = e.trigger !== null && e.trigger !== undefined ? this.words[e.trigger] : null;
-    if (w) {                               // the word that set it off: a brief accent flash, and that is all
-      w.el.classList.add("hit");
-      fastcu.later(900, function () { w.el.classList.remove("hit"); });
-    }
+    var self = this;
+    this.actions[e.id] = e;
     this.orb.classList.remove("fire");
     void this.orb.offsetWidth;             // restart the pulse
     this.orb.classList.add("fire");
     fastcu.cancel(this.fireTask);
     this.fireTask = fastcu.later(540, function () { self.orb.classList.remove("fire"); });
-    if (this.agent) this.step(e.mode === "show" ? e.would : e.label);
+    if (this.agent) this.step(e.label);
   };
-
-  HUD.prototype.on_timing = function () { };
 
   HUD.prototype.on_result = function (e) {
-    var a = e.action !== null && e.action !== undefined ? this.actions[e.action] : null;
-    var d = (a && a.data) || {}, st = e.status;
-    if (a) a.result = e;
-    if (st === "done" || st === "ignored" || st === "stale") return;   // done: the computer shows it
-    if (st === "dry_run") {                // Show me: the ring's label says it when there is a target on screen
-      if (this.agent) return;
-      var would = a && a.typing && a.text ? "Would type “" + clip(a.text, 60) + "”" : e.label;
-      if (a && a.wouldAsk) this.message("Would ask first", { sub: brief(d.label || ""), title: would + " (it would ask first)" });
-      else if (!d.rect) this.message(would);
-      return;
-    }
-    if (st === "declined") { this.message("Cancelled", { key: "declined:" + e.action }); return; }
-    if (st === "none") { this.message(e.label); return; }
-    if (/^Stopped: /.test(e.reason || "")) return;                    // the "Stopped" line says it
-    this.message(e.label, { tone: "warn", sub: e.why, title: e.label + (e.reason ? ": " + e.reason : "") });
+    var a = this.actions[e.action] || {}, st = e.status;
+    delete this.actions[e.action];
+    if (st === "done") return;                       // the computer shows it
+    if (st === "dry_run") { if (!this.agent && !a.rect) this.message(e.label); return; }     // (else the ring's label says it)
+    if (e.why === "you stopped it") return;          // the "Stopped" line says it
+    this.message(e.label, { tone: "warn", sub: e.why });
   };
 
-  HUD.prototype.on_typing = function (e) {
-    var a = this.actions[e.action];
-    var act = !a || !a.data || a.data.mode === "act";
-    if (e.phase === "start") { if (a) a.typing = true; this.typingLive = act && e.live !== "preview"; return; }
-    if (e.phase === "update" || e.phase === "commit") { if (a) a.text = e.text; return; }
-    if (e.phase === "cancel") {
-      this.typingLive = false;
-      if (!e.removed || !act) return;
-      var m = a && a.result && a.result.status === "declined" ? this.findMsg("declined:" + e.action) : null;
-      if (m) { m.sub = "the typed text was removed"; if (m === this.msg) this.renderMsg(); }
-      // otherwise nothing to say: taking back its own text (a hand-off, a new reading) is housekeeping
-    }
-  };
-
-  HUD.prototype.on_confirm = function (e) {
-    var a = this.actions[e.action];
-    if (!e.asked) { if (a) a.wouldAsk = true; return; }   // Show me: it would ask; nothing waits
-    this.openCard(e);
-  };
+  HUD.prototype.on_confirm = function (e) { this.openCard(e); };
 
   HUD.prototype.on_confirm_result = function (e) {
     if (!this.card || this.card.id !== e.id) return;
@@ -404,26 +349,18 @@
     fastcu.later(160, function () { self.closeCard(); self.sync(); });
   };
 
-  HUD.prototype.on_handoff = function (e) {
-    if (e.route === "online" || (e.route === undefined && e.connected)) return;   // the agent's events follow
-    this.message(e.note || LOCAL_NOTE, { title: (e.note || LOCAL_NOTE) + " “" + e.text + "”" });
-  };
-
-  // -- the online agent: the "Online" tag, its current step in the caption's place, one last line
+  // -- the reasoning model: its name in the tag, what it does now in the caption's place, one last line
   HUD.prototype.on_agent = function (e) {
-    if (e.phase === "start" || !this.agent) {
-      this.agent = { mode: e.mode, label: e.label };
+    if (e.phase === "start") {
+      this.agent = { label: e.label };
       this.step("Looking at the screen");
-      this.say("Online: " + (e.label || "online model"));
+      this.say(e.label + " works on it");
     }
-    if (e.phase === "plan" && e.text) { this.step(e.text); this.say("Plan: " + e.text); }
+    if (e.phase === "plan" && e.text) { this.step(e.text); this.say(e.text); }
     if (e.phase === "end") {
-      var st = e.status || "failed", ok = st === "done" || st === "shown", halt = st === "stopped" || st === "declined";
       this.agent = this.sticky = null;
-      if (st === "stopped" && (this.state === "stopped" || this.findMsg("stopped"))) return;
-      this.message(AGENT_END[st] || cap(st), { sub: e.text, tone: ok || halt ? "" : "warn", tag: "online", ms: MSG_MS + 600,
-        title: (AGENT_END[st] || st) + (e.text ? ": " + e.text : "") + " (" + e.steps + " steps, " + e.calls +
-          " model calls, " + e.input_tokens + " tokens in, " + e.output_tokens + " out)" });
+      if (e.status === "stopped" || this.bubble) return;       // "Stopped" is on the line already; or the bubble says it
+      this.message(AGENT_END[e.status], { tone: e.status === "failed" ? "warn" : "" });
     }
   };
 
@@ -432,32 +369,60 @@
     if (!this.msg) this.renderMsg();
   };
 
-  // Local only / Online hand-off is a menu-bar item. The page only says why a request for online stayed local
-  // (the status the engine sends right after hello is not an answer to anything: silent).
-  HUD.prototype.on_handoff_mode = function (e) {
-    this.route = e;
-    if (e.quiet || fastcu.now() - (this.helloAt === undefined ? -1e9 : this.helloAt) < 250) return;   // quiet: changed in Settings
-    if (e.mode === "local" && !e.available && e.why) this.message("Staying local", { sub: e.why, key: "route" });
-  };
-
-  // one line from the engine that nothing on the computer shows ("I’ll remember Sam’s email")
-  HUD.prototype.on_note = function (e) {
-    this.message(e.text, { sub: e.sub || "", tone: e.tone === "warn" ? "warn" : "", title: e.text + (e.sub ? ": " + e.sub : "") });
-  };
+  HUD.prototype.on_note = function (e) { this.message(e.text, { sub: e.sub }); };
 
   HUD.prototype.on_error = function (e) {
-    var k = e.where + "|" + e.message;
+    var k = e.where + "|" + e.message, shell = /^ui:/.test(e.where);
     if (this.seen[k]) return;
     this.seen[k] = true;
-    var shell = /^ui:/.test(e.where || "");
-    this.message(shell ? e.message : "Something went wrong", { tone: "warn", sub: shell ? "" : e.message, title: e.message, ms: shell ? 5000 : MSG_MS });
+    this.openBubble({ kind: "problem", text: shell ? e.message : "Something went wrong.", sub: shell ? "" : e.message });
+  };
+
+  // ------------------------------------------------------------------ the bubble: what OpenDive says
+  HUD.prototype.on_reply = function (e) {
+    if (e.text) this.openBubble(e);
+    else if (this.bubble && this.bubble.kind === e.kind) this.closeBubble();
+  };
+
+  HUD.prototype.openBubble = function (e) {
+    var b = this.bubbleEl, w = this.bubbleWrap;
+    fastcu.cancel(this.bubbleGone);
+    this.bubble = { kind: e.kind };
+    b.textContent = "";
+    b.setAttribute("data-kind", e.kind);
+    b.appendChild(text("div", "say", e.text));
+    if (e.sub) b.appendChild(text("div", "sub", e.sub));
+    w.classList.remove("open", "closing");
+    void w.offsetWidth;                    // a new reply comes in anew
+    w.classList.add("open");
+    b.scrollTop = 0;
+    fastcu.cancel(this.bubbleTask);
+    if (e.kind !== "question") this.bubbleFor(readingMs(e.text + (e.sub || "")));
+    this.reportLayout();
+  };
+
+  HUD.prototype.bubbleFor = function (ms) {
+    var self = this;
+    fastcu.cancel(this.bubbleTask);
+    if (this.bubble.kind === "question") return;
+    this.bubbleTask = fastcu.later(ms, function () { self.closeBubble(); self.sync(); });
+  };
+
+  HUD.prototype.closeBubble = function () {
+    var w = this.bubbleWrap, self = this;
+    fastcu.cancel(this.bubbleTask);
+    if (!this.bubble) return;
+    this.bubble = null;
+    w.classList.remove("open");
+    w.classList.add("closing");
+    this.bubbleGone = fastcu.later(HIDE_MS, function () { w.classList.remove("closing"); self.reportLayout(); });
   };
 
   // ------------------------------------------------------------------ the one-line message
   HUD.prototype.message = function (s, opt) {
     opt = opt || {};
     var m = { text: s, sub: opt.sub || "", tone: opt.tone || "", ms: opt.ms || MSG_MS, key: opt.key || (s === "Stopped" ? "stopped" : ""),
-              tag: opt.tag || "", title: opt.title || "" };
+              title: opt.title || "" };
     this.queue.push(m);
     this.say(s + (m.sub ? ": " + m.sub : ""));
     if (!this.msg) { this.nextMsg(); return; }
@@ -516,27 +481,33 @@
   };
 
   // ------------------------------------------------------------------ what is on screen now
-  HUD.prototype.wanted = function () {
-    return this.state !== "idle" || !!this.msg || this.queue.length > 0 || !!this.card || this.typeMode ||
-      !!this.sticky || this.inCommand;
+  HUD.prototype.capWanted = function () {
+    return this.typing || this.state !== "idle" || !!this.msg || this.queue.length > 0 || !!this.card || !!this.sticky || this.inCommand;
   };
+  HUD.prototype.wanted = function () { return !!this.bubble || this.capWanted(); };
 
   HUD.prototype.sync = function () {
     var self = this, c = this.cap;
     // the line
-    var line = this.typeMode ? "input" : (this.msg || this.sticky) ? "message" : this.words.length ? "caption" :
+    var line = (this.msg || this.sticky) ? "message" : this.words.length ? "caption" :
       (this.shownState === "listening" ? "placeholder" : "caption");
     if (c.getAttribute("data-line") !== line) c.setAttribute("data-line", line);
     this.phEl.textContent = "Listening";
+    var now = this.msg || this.sticky;       // in text mode it is told in the empty box
+    this.input.placeholder = now ? now.text + (now.sub ? ": " + now.sub : "") : "Tell OpenDive what to do";
     c.setAttribute("data-tone", this.msg ? this.msg.tone : "");
-    this.input.tabIndex = this.typeMode ? 0 : -1;
     // the tag
-    var tag = this.agent || (this.msg && this.msg.tag === "online") ? "Online" : this.mode === "show" ? "Show me" : "";
-    if (tag) { this.tagEl.textContent = tag; this.tagEl.className = "fc-tag" + (tag === "Online" ? " online" : ""); }
-    if (this.tagEl.hidden !== !tag) this.tagEl.hidden = !tag;
+    var tag = this.agent ? this.agent.label : this.mode === "show" ? "Show me" : "";
+    if (tag) { this.tagEl.textContent = tag; this.tagEl.className = "fc-tag" + (this.agent ? " online" : ""); }
+    if (this.tagEl.hidden !== !tag) {
+      this.tagEl.hidden = !tag;
+      if (this.typing) this.growInput();       // the box has another width now
+    }
     this.fitLine();
     // on screen or not
-    var want = this.wanted();
+    var want = this.wanted(), capsule = this.capWanted() || !want;      // (when all of it goes, it goes together)
+    this.root.setAttribute("data-capsule", String(capsule));
+    if (this.capShown !== capsule) { this.capShown = capsule; if (this.shown && want) this.reportLayout(); }
     if (want) {
       var wasFading = !!this.hideTask;
       fastcu.cancel(this.hideTask);
@@ -560,11 +531,9 @@
   // ------------------------------------------------------------------ the confirmation card
   HUD.prototype.openCard = function (e) {
     var self = this, c = this.cardEl;
-    if (this.typeMode && this.voice) this.leaveType();
     c.innerHTML = "";
     c.appendChild(text("div", "what", e.what));
     if (e.reason) c.appendChild(text("div", "why", e.reason));
-    if (e.text !== null && e.text !== undefined && e.text !== "") c.appendChild(text("div", "full", e.text));
     var row = el("div", "actions");
     var no = el("button", "cancel"), yes = el("button", "primary");
     no.appendChild(document.createTextNode("Cancel"));
@@ -617,13 +586,9 @@
     fastcu.hud = hud;
     return hud;
   };
-  fastcu.typeInput = function () { if (hud) hud.enterType(); };
-  // no transparent web view on this Mac (the shell says so, or ?opaque=1): the page draws its own solid material
-  fastcu.opaqueRequested = function () {
-    return !!fastcu.opaque || /[?&]opaque=1(&|$)/.test(window.location.search || "");
-  };
+  // no transparent web view on this Mac (the shell says so): the page draws its own solid material
   function boot() {
-    if (fastcu.opaqueRequested()) document.documentElement.classList.add("fc-opaque");
+    if (fastcu.opaque) document.documentElement.classList.add("fc-opaque");
     var m = document.getElementById("fastcu-hud");
     if (m && !hud) fastcu.mountHUD(m);
     if (!fastcu.noAutoClock) realClock();
