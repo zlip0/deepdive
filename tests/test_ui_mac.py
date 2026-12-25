@@ -379,17 +379,15 @@ def test_the_ring_goes_to_the_display_of_the_target():
 
 
 def test_panel_placement_and_material_mask():
-    # a 460 x 52 pt capsule in a panel just big enough for it and its shadow (12 pt each side, 14 above and below)
-    assert (M.PANEL_W, M.PANEL_H) == (484, 52 + 2 * M.PAGE_BOTTOM_PAD)
-    assert M.panel_origin((0, 25, 1440, 850), M.PANEL_W) == (478, 25 + M.BOTTOM)
-    assert M.panel_height(52) == 80 and M.panel_height(10) == 80 and M.panel_height(150) == 178
-    # the capsule only: centred, 14 pt above the web view's bottom edge
-    assert M.mask_rects(460, 52, [[0, 0, 460, 52, 26]], M.PANEL_W) == [(12.0, 14.0, 460.0, 52.0, 26.0)]
-    # card above the capsule: the card's rectangle is measured from the top, the mask from the bottom
-    rects = M.mask_rects(460, 172, [[0, 120, 460, 52, 26], [0, 0, 460, 110, 24]], M.PANEL_W)
-    assert rects == [(12.0, 14.0, 460.0, 52.0, 26.0), (12.0, 76.0, 460.0, 110.0, 24.0)]
-    # hidden (not listening): no shapes at all
-    assert M.mask_rects(340, 40, [], M.PANEL_W) == []
+    room = (0, 25, 1440, 850)                                                    # the menu bar begins at 875
+    x, y, w, h = M.panel_frame(room, 26, 26)
+    assert (w, h) == (M.PANEL_W, M.PANEL_H) == (62, 62) and x + w / 2 == 720 and 875 - (y + h - M.PAD) == 8          # the orb: 8 below it
+    X, Y, W, H = M.panel_frame(room, 340, 200)
+    assert X + W / 2 == 720 and Y + H == y + h and (W, H) == (376, 236)          # a bubble: the same middle and top, larger downwards
+    # the text box, and a card below it: measured from the top by the page, from the bottom in the mask
+    assert M.mask_rects(320, [[0, 0, 320, 38, 19]], 356, 74) == [(18.0, 18.0, 320.0, 38.0, 19.0)]
+    assert M.mask_rects(340, [[10, 0, 320, 38, 19], [0, 48, 340, 110, 20]], 376, 194) == [(28.0, 138.0, 320.0, 38.0, 19.0), (18.0, 18.0, 340.0, 110.0, 20.0)]
+    assert M.mask_rects(340, [], 376, 80) == []
 
 
 def test_each_shape_draws_its_own_shadow_and_the_window_none():
@@ -399,11 +397,9 @@ def test_each_shape_draws_its_own_shadow_and_the_window_none():
     assert "panel.setHasShadow_(False)" in build
     css = open(os.path.join(M.HUD_DIR, "hud.css"), encoding="utf-8").read()
     lifts = re.findall(r"--lift: 0 (\d+)px (\d+)px rgba", css)
-    assert len(lifts) == 2 and css.count("var(--lift)") == 1                       # light and dark; one rule for all shapes
-    side = (M.PANEL_W - 460) / 2
-    assert all(int(y) + int(blur) <= M.PAGE_BOTTOM_PAD and int(blur) <= side for y, blur in lifts)     # never cut off by the window
-    assert f"#fastcu-hud {{ padding: 0 0 {M.PAGE_BOTTOM_PAD:.0f}px; }}" in css
-    assert M.BOTTOM + M.PAGE_BOTTOM_PAD == 30                                      # the capsule's place on the screen
+    assert len(lifts) == 2 and css.count("var(--lift)") == 2                       # light and dark; all shapes, and the text box with its glow
+    assert all(int(y) + int(blur) <= M.PAD for y, blur in lifts)                    # never cut off by the window
+    assert f"#fastcu-hud {{ padding: {M.PAD:.0f}px 0 0; }}" in css
 
 
 def test_which_events_put_the_panel_on_screen():
@@ -456,10 +452,43 @@ def test_typing_stops_before_the_next_piece():
     assert leave == [1, 1]
 
 
+def test_the_panel_makes_way_for_a_click_and_comes_back_whatever_happens():
+    gate, inner, seen = StopGate(), FakeOps(), []
+    ops = GatedOps(inner, gate)
+    ops.before_mouse, ops.after_mouse = lambda at: seen.append(at) or at[-1][1] > 800, lambda: seen.append("back")
+    ops.click(5, 5), ops.click(5, 900)
+    assert seen == [[(5.0, 5.0)], [(5.0, 900.0)], "back"] and inner.log == [("click", 5, 5), ("click", 5, 900)]
+    inner.drag = lambda a, b, held: inner.log.append("drag")
+    ops.drag((1, 2), (3, 900), 0)
+    assert seen[3:] == [[(1.0, 2.0), (3.0, 900.0)], "back"] and inner.log[-1] == "drag"
+    ops.before_mouse = lambda at: gate.close("stop") or True               # a stop while it goes away: nothing is clicked
+    with pytest.raises(Stopped):
+        ops.click(5, 900)
+    assert seen[-2:] == ["back", "back"] and len(inner.log) == 3
+
+
+def test_clicks_go_through_the_panel_only_for_one_that_would_land_on_it():
+    sh, eng, out = _shell()
+    sh.show_panel(True)
+    does = {"stepAside:": sh.step_aside, "comeBack:": sh.come_back}
+    sh.handler = type("Handler", (), {"performSelectorOnMainThread_withObject_waitUntilDone_": lambda self, name, obj, wait: does[name]()})()
+    f, screen = sh.panel.frame(), sh.AppKit.NSScreen.screens()[0].frame()
+    x, y, w, h = M.appkit_to_ax((f.origin.x, f.origin.y, f.size.width, f.size.height), screen.size.height)
+    sh.panel.calls.clear()
+    assert not sh.make_way([(x + w / 2, y + h / 2)]) and sh.panel.calls == []        # only the orb is there: they always do
+    sh.touch = True
+    assert not sh.make_way([(x - 5, y + 5)]) and sh.panel.calls == []
+    assert sh.make_way([(x - 5, y + 5), (x + w / 2, y + h / 2)]) and sh.panel.calls == ["through"] and sh.visible
+    sh.way_done()
+    assert sh.panel.calls == ["through", "solid"] and not sh.aside              # it never left the screen: the browser under it would pass over the click
+    sh.show_panel(False)
+    assert not sh.make_way([(x + 5, y + 5)])
+
+
 def test_every_way_to_act_is_behind_the_gate():
     """What MacOps can do to the Mac is either gated or only reads."""
     does = {n for n in vars(MacOps) if not n.startswith("_")}
-    reads = {"front", "attr", "attrs", "focused_element", "app_element", "thing_at", "is_browser", "commands", "selection", "wait"}
+    reads = {"front", "attr", "attrs", "focused_element", "app_element", "thing_at", "things_around", "words_at", "window_frame", "controls", "is_browser", "commands", "selection", "wait"}
     assert does - reads == set(GatedOps.ACTING) | {"type_text"}
 
 
@@ -520,13 +549,16 @@ class FakePanel:
 
     def frame(self):
         from types import SimpleNamespace as NS               # already the page's height: no resize
-        return NS(origin=NS(x=0, y=28), size=NS(width=484, height=M.panel_height(40.0)))
+        return NS(origin=NS(x=0, y=28), size=NS(width=376, height=76))
 
     def setFrame_display_(self, f, d):
         pass
 
     def invalidateShadow(self):
         pass
+
+    def setIgnoresMouseEvents_(self, on):
+        self.calls.append("through" if on else "solid")
 
     def isKeyWindow(self):
         return self.key

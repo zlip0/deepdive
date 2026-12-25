@@ -5,12 +5,14 @@ the simulated Mac of tests/fake_macos.py.
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import threading
 import time
 from collections import deque
 
 from ..mac import menus
+from ..mac.ax import plain
 
 # US ANSI virtual key codes (Carbon kVK_*)
 KEYCODES = {
@@ -206,6 +208,15 @@ PARTS = frozenset(("AXButton", "AXCell", "AXCheckBox", "AXComboBox", "AXDisclosu
                    "AXMenuButton", "AXMenuItem", "AXPopUpButton", "AXRadioButton", "AXRow", "AXSearchField", "AXSlider", "AXStepper",
                    "AXTextArea", "AXTextField"))
 
+# the buttons and fields that DeepSeek is told of, and what each kind is called there
+CONTROLS = {"AXButton": "button", "AXMenuButton": "dropdown", "AXPopUpButton": "dropdown", "AXCheckBox": "checkbox", "AXRadioButton": "choice",
+            "AXMenuItem": "option", "AXTextField": "field", "AXTextArea": "field", "AXSearchField": "field", "AXComboBox": "field", "AXSlider": "slider",
+            "AXIncrementor": "stepper", "AXStepper": "stepper", "AXDisclosureTriangle": "arrow"}
+WINDOW_BUTTONS = {"AXCloseButton": "close this window", "AXMinimizeButton": "minimize this window", "AXZoomButton": "zoom this window",
+                  "AXFullScreenButton": "zoom this window"}           # these have no name of their own
+FIELDS = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
+LISTS = ("AXRow", "AXCell", "AXOutline", "AXTable", "AXList", "AXBrowser")
+
 
 class MacOps:
     """Operations on the Mac, over a fastcu.mac.ax.MacReader (its AX backend and app helpers)."""
@@ -241,6 +252,8 @@ class MacOps:
                 role = self.attr(el, "AXRole")
                 if role in PARTS and (frame := frame_of(self, el)):
                     thing["part"] = (role, frame)
+                    if role in ("AXPopUpButton", "AXComboBox") and isinstance(v := self.attr(el, "AXValue"), str):
+                        thing["value"] = v.strip()[:60]        # what is chosen there, which is what is written on it
                     break
                 el = self.attr(el, "AXParent")
                 if el is None or role in ("AXWindow", "AXWebArea"):
@@ -248,6 +261,122 @@ class MacOps:
             return thing
         except Exception:                          # noqa: BLE001 - an app that tells nothing
             return None
+
+    def window_frame(self, pid: int) -> tuple | None:
+        """Where the window in front of this app is."""
+        try:
+            from .hands import frame_of
+            el = self.ax.attr_raw(self.ax.app_element(pid), "AXFocusedWindow")
+            return frame_of(self, el) if el is not None else None
+        except Exception:                          # noqa: BLE001 - an app that tells nothing
+            return None
+
+    def words_at(self, pid: int, x: float, y: float, said: str) -> list[tuple]:
+        """Where these words stand in the text at this point: their frames, for at most the first 20."""
+        try:
+            el, found = self.ax.at(pid, x, y), []
+            text = self.ax.attr(el, "AXValue") if el is not None else None
+            if not isinstance(text, str) or not said.strip():
+                return []
+            kind = getattr(self.AS, "kAXValueTypeCFRange", getattr(self.AS, "kAXValueCFRangeType", 4))
+            for m in list(re.finditer(r"(?<!\w)" + re.escape(said.strip()) + r"(?!\w)", text))[:20]:
+                start, n = (len(t.encode("utf-16-le")) // 2 for t in (text[:m.start()], m[0]))
+                err, v = self.AS.AXUIElementCopyParameterizedAttributeValue(el, "AXBoundsForRange", self.AS.AXValueCreate(kind, (start, n)), None)
+                frame = plain(v) if err == 0 else None
+                if frame and len(frame) == 4 and min(frame[2:]) > 0:
+                    found.append(tuple(frame))
+            return found
+        except Exception:                          # noqa: BLE001 - an app that tells nothing
+            return []
+
+    def things_around(self, pid: int, at, seen, seconds: float = 0.35) -> list[dict]:
+        """What the app shows with a name, and its buttons without one: [{"role", "label", "value", "frame", "written"}], written: the
+        name can be read on the screen, as far as the app tells. value: the text it holds. From what is at this point outwards to the whole window,
+        for at most `seconds`. at: None starts with the window. seen: the part of the screen that counts (x, y, w, h)."""
+        till, found = time.perf_counter() + seconds, []
+        names = ("AXRole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXValue", "AXPosition", "AXSize")
+
+        def look(el, but=None):
+            """This element and all it holds, breadth first, but one that was looked at before."""
+            todo = deque([el])
+            while todo and time.perf_counter() < till:
+                got = self.ax.attrs(one := todo.popleft(), (*names, "AXVisibleRows", "AXChildren"))
+                role, p, s = got.get("AXRole"), got.get("AXPosition"), got.get("AXSize")
+                if role == "AXMenuBar":
+                    continue
+                if p and s:
+                    if s[0] >= 1 and s[1] >= 1 and not (p[0] < seen[0] + seen[2] and p[0] + s[0] > seen[0] and
+                                                        p[1] < seen[1] + seen[3] and p[1] + s[1] > seen[1]):
+                        continue                   # out of sight, and so is what it holds
+                    label = next((v.strip() for n in names[1:5] if isinstance(v := got.get(n), str) and v.strip()), "")
+                    if (label and len(label) <= 80 or not label and role in PARTS) and s[0] >= 4 and s[1] >= (6 if role == "AXMenuItem" else 4):       # (a closed list keeps flat copies of its items)
+                        found.append({"role": role, "label": label, "value": v.strip()[:80] if isinstance(v := got.get("AXValue"), str) else "", "frame": (*p, *s),
+                                      "written": any(isinstance(v := got.get(n), str) and v.strip() for n in ("AXTitle", "AXValue"))})
+                todo += [c for c in got.get("AXVisibleRows") or got.get("AXChildren") or [] if c != but]
+        try:
+            held = self.focused_element(pid)       # an open menu can stand outside of the window
+            if held is not None and self.attr(held, "AXRole") in ("AXMenuItem", "AXMenu"):
+                look(held if self.attr(held, "AXRole") == "AXMenu" else self.ax.attr_raw(held, "AXParent") or held)
+            el, came, whole = self.ax.at(pid, *at) if at else None, None, False
+            while el is not None and time.perf_counter() < till:
+                role = self.attr(el, "AXRole")
+                if role in ("AXApplication", "AXMenuBar"):
+                    break
+                look(el, came)
+                whole = role == "AXWindow"
+                el, came = None if whole else self.ax.attr_raw(el, "AXParent"), el
+            if not whole:
+                app = self.ax.app_element(pid)
+                win = self.ax.attr_raw(app, "AXFocusedWindow") or self.ax.attr_raw(app, "AXMainWindow")
+                if win is not None:
+                    look(win)
+        except Exception:                          # noqa: BLE001 - an app that tells nothing
+            pass
+        return found
+
+    def controls(self, pid: int, seen, most: int = 150, seconds: float = 0.35) -> list[dict]:
+        """The buttons and fields in the window in front that can be seen, and the items of an open menu: [{"role", "kind", "name", "frame"}],
+        frame: the part of it in sight. Names and places of these go to DeepSeek, so nothing else may be in here: never what a field holds,
+        the tabs of a browser (they bear the titles of pages), links, or the entries of a list such as the names of files."""
+        till, found, known = time.perf_counter() + seconds, [], set()
+        names = ("AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPlaceholderValue", "AXValue", "AXPosition", "AXSize", "AXVisibleRows", "AXChildren")
+
+        def look(top, clip):
+            todo = deque([(top, clip, False, False)])
+            while todo and len(found) < most and time.perf_counter() < till:
+                el, clip, page, listed = todo.popleft()
+                got = self.ax.attrs(el, names)
+                role, p, s = got.get("AXRole"), got.get("AXPosition"), got.get("AXSize")
+                if role == "AXMenuBar" or got.get("AXSubrole") == "AXTabButton":
+                    continue
+                if p and s and min(s) >= 1:
+                    x, y = max(p[0], clip[0]), max(p[1], clip[1])
+                    part = (x, y, min(p[0] + s[0], clip[0] + clip[2]) - x, min(p[1] + s[1], clip[1] + clip[3]) - y)
+                    if min(part[2:]) <= 0:
+                        continue                   # out of sight, and so is what it holds
+                    if role in ("AXWindow", "AXScrollArea", "AXWebArea"):
+                        clip = part
+                    if role in CONTROLS and min(part[2:]) >= 6 and part not in known and not (role in FIELDS and listed and not page):
+                        said = [" ".join(v.split()) for n in names[2:5] if isinstance(v := got.get(n), str) and v.strip()]
+                        holds = " ".join(v.split()) if role in FIELDS and isinstance(v := got.get("AXValue"), str) else ""
+                        name = next((v for v in said if not holds or v != holds), "") or WINDOW_BUTTONS.get(got.get("AXSubrole"), "")
+                        known.add(part)
+                        found.append({"role": role, "kind": CONTROLS[role], "name": name if len(name) <= 60 else name[:59] + "\u2026", "frame": part})
+                page, listed = page or role == "AXWebArea", listed or role in LISTS
+                if role not in FIELDS:
+                    todo += [(c, clip, page, listed) for c in got.get("AXVisibleRows") or got.get("AXChildren") or []]
+        try:
+            app = self.ax.app_element(pid)
+            held = self.focused_element(pid)       # an open menu can stand outside of the window
+            role = self.attr(held, "AXRole") if held is not None else None
+            if role in ("AXMenuItem", "AXMenu"):
+                look(held if role == "AXMenu" else self.ax.attr_raw(held, "AXParent") or held, tuple(seen))
+            win = self.ax.attr_raw(app, "AXFocusedWindow") or self.ax.attr_raw(app, "AXMainWindow")
+            if win is not None:
+                look(win, tuple(seen))
+        except Exception:                          # noqa: BLE001 - an app that tells nothing: the picture has to do
+            pass
+        return found
 
     def commands(self, pid: int) -> list:
         """The commands in the menus of this app (fastcu.mac.menus)."""

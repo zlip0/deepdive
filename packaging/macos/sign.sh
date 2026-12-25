@@ -6,7 +6,8 @@
 #
 # OPENDIVE_SIGN_IDENTITY "-" (what build.sh uses by default) signs ad-hoc: the app runs on this Mac, but
 # macOS forgets its permissions at every rebuild and other Macs refuse it. A Developer ID identity signs with
-# the hardened runtime and a secure timestamp, which notarization requires.
+# the hardened runtime and a secure timestamp, which notarization requires. Any other name is a certificate made on
+# this Mac: other Macs refuse the app too, but every build counts as the same app here and keeps its permissions.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 TARGET="${1:-$APP}"
@@ -18,9 +19,14 @@ if [[ -z "$IDENTITY" ]]; then
   [[ -n "$IDENTITY" ]] || die "no Developer ID Application certificate in the keychain (see packaging/macos/README.md), or set OPENDIVE_SIGN_IDENTITY=- for ad-hoc"
 fi
 
+JOBS=8
 if [[ "$IDENTITY" == "-" ]]; then
   step "Signing ad-hoc (this Mac only)"
   OPTS=(--force --sign -)
+elif [[ "$IDENTITY" != "Developer ID Application:"* ]]; then
+  step "Signing with $IDENTITY (this Mac only)"
+  OPTS=(--force --sign "$IDENTITY" --timestamp=none)
+  JOBS=1                                 # several at once can fail while the keychain asks whether codesign may use the key
 else
   step "Signing with $IDENTITY"
   OPTS=(--force --sign "$IDENTITY" --options runtime --timestamp)
@@ -42,17 +48,17 @@ done < <(find "$TARGET/Contents" -type f \( -name '*.so' -o -name '*.dylib' -o -
 cat "$LIST.lib" "$LIST.exe" > "$LIST"
 echo "$(wc -l < "$LIST" | tr -d ' ') Mach-O files"
 if [[ -s "$LIST.lib" ]]; then
-  tr '\n' '\0' < "$LIST.lib" | xargs -0 -n 50 -P 8 codesign "${OPTS[@]}"
+  tr '\n' '\0' < "$LIST.lib" | xargs -0 -n 50 -P "$JOBS" codesign "${OPTS[@]}"
 fi
 if [[ -s "$LIST.exe" ]]; then
-  tr '\n' '\0' < "$LIST.exe" | xargs -0 -n 20 -P 4 codesign "${OPTS[@]}" --entitlements "$ENTITLEMENTS"
+  tr '\n' '\0' < "$LIST.exe" | xargs -0 -n 20 -P "$JOBS" codesign "${OPTS[@]}" --entitlements "$ENTITLEMENTS"
 fi
 
 codesign "${OPTS[@]}" --entitlements "$ENTITLEMENTS" "$TARGET"
 
 step "Checking the signature"
 codesign --verify --deep --strict --verbose=1 "$TARGET"
-if [[ "$IDENTITY" != "-" ]]; then
+if [[ "$IDENTITY" == "Developer ID Application:"* ]]; then
   # Before notarization this says "Unnotarized Developer ID": expected; notarize.sh fixes it.
   spctl --assess --type execute --verbose "$TARGET" 2>&1 || true
 fi

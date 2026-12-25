@@ -1,11 +1,13 @@
 """The reasoning models (fastcu.agent): what is sent to Vercel, how its answers and refusals are read, and
 whether it can be used. The connection is a fake."""
 import json
+import threading
 
 import pytest
 
 from fastcu import settings as ST
 from fastcu.agent import Handoff, ModelError
+from fastcu.agent import client as C
 from fastcu.agent.vercel import VercelClient
 
 KEY = "sk-proj-0123456789abcdef0123"
@@ -30,6 +32,7 @@ class Net:
 
             def getresponse(self):
                 a = net.answers.pop(0)
+                a = a() if callable(a) else a
                 if isinstance(a, Exception):
                     raise a
                 self.status, self.raw = a[0], a[1] if isinstance(a[1], bytes) else json.dumps(a[1]).encode()
@@ -143,3 +146,50 @@ def test_whether_the_model_can_be_used():
     assert h.available()[0] and h.complete("s", "u") == h.complete("s", "u") == "vercel" and made == [("vercel", "low"), ("vercel", "high")]
     h.reconfigure({"handoff.mode": "local"})
     assert not h.on and "It is off" in h.available()[1]
+
+
+def says(word):
+    return 200, {"choices": [{"message": {"content": word}}]}
+
+
+def test_when_no_answer_comes_the_same_is_asked_once_more_and_the_first_answer_counts(monkeypatch):
+    """Two answers took 12 and 13 seconds (25 December)."""
+    monkeypatch.setattr(C, "AGAIN_S", 0.05)
+    late = threading.Event()
+
+    def hangs():
+        late.wait(5)
+        return says("late")
+    c, net = vercel(hangs, says("second"), says("next"), thinking="low")
+    assert c.complete("s", "u") == "second" and c.used["asked_twice"] == "answer 2 came first"
+    assert len(net.sent) == 2 and net.sent[0][2] == net.sent[1][2]
+    late.set()
+    assert c.complete("s", "u") == "next" and "asked_twice" not in c.used and len(net.sent) == 3        # the late one is not taken for it
+
+
+@pytest.mark.parametrize("second,gets", [((429, {}), "late"), (TimeoutError(), "late")])
+def test_a_second_request_that_fails_does_not_matter(monkeypatch, second, gets):
+    monkeypatch.setattr(C, "AGAIN_S", 0.05)
+    done = threading.Event()
+
+    def fails():
+        done.set()
+        if isinstance(second, Exception):
+            raise second
+        return second
+    c, _ = vercel(lambda: (done.wait(5), says("late"))[1], fails)
+    assert c.complete("s", "u") == gets and c.used["asked_twice"] == "answer 1 came first"
+    done.clear()
+    c, _ = vercel(lambda: (done.wait(5), (503, {}))[1], fails)
+    with pytest.raises(ModelError, match="overloaded"):                      # neither came: why the first one did not
+        c.complete("s", "u")
+
+
+def test_an_early_no_or_a_lot_of_thinking_is_not_asked_twice(monkeypatch):
+    monkeypatch.setattr(C, "AGAIN_S", 0.05)
+    c, net = vercel((429, {}), GOOD)
+    with pytest.raises(ModelError, match="rate limiting"):
+        c.complete("s", "u")
+    assert len(net.sent) == 1
+    c, net = vercel(lambda: (threading.Event().wait(0.2), GOOD)[1], GOOD, thinking="high")
+    assert c.complete("s", "u") and len(net.sent) == 1

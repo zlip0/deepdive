@@ -88,6 +88,34 @@ def test_text_goes_in_at_the_caret_with_a_space_before_it(mac):
     assert ("AXSelectedText", "\nhello") in [(n, v) for _, n, v in mac.set_calls]
 
 
+    for text in ("\nhello", " hello"):                                                       # it brings its own: no empty line in between
+        mac.set_calls.clear()
+        h, front = mac.at(focused=field("AXTextArea", value="Dear Sam", selection=(8, 0)))
+        do(h, h.type(front, text))
+        assert ("AXSelectedText", text) in [(n, v) for _, n, v in mac.set_calls]
+
+
+def test_the_ending_of_a_file_is_not_typed_twice(mac):
+    """Return selects "notes" of "notes.txt", and "ideas.txt" was typed over that: ideas.txt.txt (25 December)."""
+    for role, value, sel, text, want in (("AXTextField", "notes.txt", (0, 5), "ideas.txt", "ideas"), ("AXTextField", "notes.txt", (0, 9), "ideas.txt", "ideas.txt"),
+                                         ("AXTextField", "notes.txt", (0, 5), "ideas.md", "ideas.md"), ("AXTextField", "notes.txt", (0, 5), "ideas", "ideas"),
+                                         ("AXTextArea", "One. Two.", (0, 8), "Three.", "Three."), ("AXTextField", "\U0001f600a.TXT", (0, 3), "b.txt", "b")):
+        mac.set_calls.clear()
+        h, front = mac.at(focused=field(role, value=value, selection=sel))
+        do(h, h.type(front, text))
+        assert ("AXSelectedText", want) in [(n, v) for _, n, v in mac.set_calls], (value, text)
+
+
+def test_an_entry_of_a_list_is_known_but_not_one_in_a_web_page(mac):
+    for role, holds, want in (("AXTextField", ("AXCell", "AXRow"), True), ("AXTextField", ("AXGroup", "AXWindow"), False),
+                              ("AXTextArea", ("AXCell",), False), ("AXTextField", ("AXCell", "AXWebArea"), False)):
+        h, front = mac.at(focused=field(role, value="Reports"))
+        el = h.ops.focused_element(500)
+        for r in holds:
+            el.attrs["AXParent"] = el = element({"role": r}, 500)
+        assert h.in_a_list(front) is want, (role, holds)
+
+
 def test_a_field_that_took_the_text_and_did_nothing_gets_it_as_keys(mac):
     h, front = mac.at(focused=field(value="", selection=(0, 0)))
     assert do(h, h.type(front, "one\ntwo")).ok and mac.field() == "one\ntwo"                  # a line break is Return

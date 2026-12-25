@@ -3,13 +3,13 @@
 <p align="center"><b>Talk to your Mac, and it does it.</b><br>
 Open source voice control for macOS.</p>
 
-Hold **Control-Option**, say what you want and let go. OpenDive looks at the screen, does it, and says what it needs to
-say in a bubble above the capsule. It deletes, sends, buys and
+Hold **Control-Option**, say what you want and let go. OpenDive looks at the screen and does it. A small orb at the top of
+the screen glows when it hears you; words appear below it only when it is unsure, can't do it, or you asked it something. It deletes, sends, buys and
 replaces text without asking first.
 Say "undo that" and the text is as it was before your last request: OpenDive keeps it in memory until you stop it, and
 sends or saves it nowhere.
 
-Rather type? **Control-Option-T** is text mode: the capsule becomes a text box and the microphone stays off. Return sends, and
+Rather type? **Control-Option-T** is text mode: the orb becomes a small text box and the microphone stays off. Return sends, and
 you can write more while it works. It remembers everything you asked until you click **Stop**; Escape twice only ends what it is doing.
 
 ## How it works
@@ -23,14 +23,15 @@ your voice ──► Scribe ──► DeepSeek ───────────
 | Job | Model | What it is sent |
 |---|---|---|
 | Hearing | Scribe v3 Live (ElevenLabs) | the audio while you are speaking |
-| Looking, deciding, talking back | DeepSeek V4.1 Flash Ultrafast (through Vercel, which has Fireworks run it) | a picture of the display and the one before its last steps, the names of the commands in the menus of the app in front, the steps so far, and all that was heard or typed since listening or text mode began, also talk that wasn't meant for it, with what it did and said (also the text it typed); forgotten when listening stops or you click Stop |
+| Looking, deciding, talking back | DeepSeek V4.1 Flash Ultrafast (through Vercel, which has Fireworks run it) | a picture of the display and the one before its last steps, the names of the commands in the menus of the app in front, the names and places of the buttons and fields in its window (never what a field holds), the steps so far, and all that was heard or typed since listening or text mode began, also talk that wasn't meant for it, with what it did and said (also the text it typed); forgotten when listening stops or you click Stop |
 
 - It looks again after its steps, unless it is certain that they were all it took and the screen changed.
+- It picks a button or field from that list by its name and number when it is there, and points at the picture for all else.
 - A click that misses goes to the button right beside it when there is only one. Outside the window in front, it looks again first.
 - It chooses a command from the app's own menus by name when one does what you want, else a shortcut it is sure of, else it clicks.
   Menus that list what is yours (recent files, history, bookmarks, windows) are never read; they are told by their English names.
 
-Both are in the cloud. Nothing else is sent: no lists of apps, page text or window titles (what is on the screen is in the picture). There is no fallback: when a
+Both are in the cloud. Nothing else is sent: no lists of apps, page text, links, file names, browser tabs or window titles (what is on the screen is in the picture). There is no fallback: when a
 model can't be used, OpenDive says so and does nothing.
 
 ## Get started
@@ -61,7 +62,7 @@ To build **OpenDive.app** (its own Python inside), run `packaging/macos/build.sh
 |---|---|
 | `fastcu/live/` | hearing (`scribe`, `voice`, `speech`), looking (`picture`), deciding (`sight`), acting (`hands`, `macos`), your own text (`texts`), the loop (`session`) |
 | `fastcu/agent/` | DeepSeek, through Vercel |
-| `fastcu/ui/` | the capsule, the bubble, the confirmation card, the ring, Settings |
+| `fastcu/ui/` | the orb, the text box, the bubble, the confirmation card, the ring, Settings |
 | `fastcu/mac/` | the focused field, the windows, the menu commands and the installed apps |
 | `opendive/` | the app: start, permissions |
 

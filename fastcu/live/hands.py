@@ -262,7 +262,7 @@ class Hands:
         if in_page or not isinstance(before, str):
             return self._keys(p, el, text)         # what a web page or a silent field is told otherwise may never show
         sel = o.selection(el)
-        text = self._gap(el, before, sel) + text
+        text = ("" if text[:1].isspace() else self._gap(el, before, sel)) + self._without_ending(el, before, sel, text)
         if o.set_attr(el, "AXSelectedText", text) != 0:
             return self._keys(p, el, text)
         for pause in (0, 0.15, 0.25):              # some fields show it late; keys now would type it twice
@@ -283,6 +283,13 @@ class Hands:
         got = self.ops.attr(el, "AXValue")
         return p.done("typed" if isinstance(got, str) and text.strip() in got else "typed, could not be read back")
 
+    def _without_ending(self, el, value: str, sel, text: str) -> str:
+        """Only the name of a file is selected when it is edited, not its ending: that is not typed a second time."""
+        if sel is None or sel[0] != 0 or sel[1] <= 0 or self.ops.attr(el, "AXRole") != "AXTextField":
+            return text
+        left = value.encode("utf-16-le")[2 * sel[1]:].decode("utf-16-le", errors="ignore")
+        return text[:-len(left)] if left.startswith(".") and len(text) > len(left) and text.lower().endswith(left.lower()) else text
+
     def _gap(self, el, value: str, sel) -> str:
         """What separates new text from the text before the caret: a line break at the end of a document, else a space."""
         if sel is None or sel[0] <= 0:
@@ -295,6 +302,20 @@ class Hands:
             return ""
         at_end = sel[1] == 0 and 2 * sel[0] == len(units)
         return "\n" if at_end and self.ops.attr(el, "AXRole") == "AXTextArea" else " "
+
+    def in_a_list(self, front: dict) -> bool:
+        """Is the text that is being edited an entry of a list or table of the app, such as the name of a file? Not so in a web page."""
+        o = self.ops
+        el = o.focused_element(front.get("pid"))
+        if el is None or o.attr(el, "AXRole") != "AXTextField" or self._in_page(el):
+            return False
+        for _ in range(4):
+            el = o.attr(el, "AXParent")
+            if el is None:
+                return False
+            if o.attr(el, "AXRole") in ("AXRow", "AXCell", "AXOutline", "AXTable", "AXList", "AXBrowser"):
+                return True
+        return False
 
     def _field(self, pid) -> tuple:
         """(the text field that has the keyboard, ""), or (None, why). No other one is ever picked."""

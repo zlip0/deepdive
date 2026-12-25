@@ -1,4 +1,4 @@
-"""The capsule, the bubble, the card, the ring and Settings, run in the web view the app uses (page_host.py). Time is the test's own
+"""The orb, the text box, the bubble, the card, the ring and Settings, run in the web view the app uses (page_host.py). Time is the test's own
 (fastcu.tick), so nothing waits. Only on a Mac."""
 import json
 import os
@@ -26,8 +26,8 @@ function key(k) { document.dispatchEvent(new KeyboardEvent("keydown", { key: k }
 function cmds() { return sent.filter(function (c) { return c.cmd !== "layout" && c.cmd !== "ready"; }); }
 function up() { return $(".fc-hud").getAttribute("data-visible") === "true"; }
 function bubble() { return has(".fc-bubble-wrap", "open") ? $(".fc-bubble").textContent : null; }
-function line() { return $(".fc-cap").getAttribute("data-line"); }
-function msg() { return line() === "message" ? $(".fc-msg").textContent : null; }
+function lvl() { return parseFloat($(".fc-cap").style.getPropertyValue("--lvl") || 0); }
+function layout() { return sent.filter(function (c) { return c.cmd === "layout"; }).pop(); }
 """
 SET_START = """window.sent = [];
 Object.defineProperty(window, "webkit", { value: { messageHandlers: { opendive: { postMessage: function (c) { sent.push(c); } } } } });"""
@@ -76,8 +76,8 @@ CHECKS = {
     # -- text mode
     "a text box that stays, with stop beside it": (
         "hud", TEXT + "go(60000); var b = $('.fc-input'), s = getComputedStyle($('.fc-stop'));"
-        "return [up(), b.placeholder, document.activeElement === b, s.position, getComputedStyle($('.fc-line')).display];",
-        [True, "Tell OpenDive what to do", True, "static", "none"]),
+        "return [up(), b.placeholder, document.activeElement === b, s.display, getComputedStyle($('.fc-orb')).display, $('.fc-cap').offsetWidth, layout().touch];",
+        [True, "Tell OpenDive what to do", True, "grid", "none", 320, True]),
     "return sends what is written": (
         "hud", TEXT + WRITE + "key('Enter'); write('o'); write('open notes'); key('Enter'); key('Enter'); return [cmds(), box.value];",
         [[{"v": 1, "cmd": "draft"}, {"v": 1, "cmd": "say", "text": "open notes"}], ""]),
@@ -85,14 +85,12 @@ CHECKS = {
         "hud", TEXT + WRITE + "var h = $('.fc-cap').offsetHeight; write('a'); var one = $('.fc-cap').offsetHeight; write('a\\nb\\nc');"
         "document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true })); var three = $('.fc-cap').offsetHeight;"
         "write(Array(40).join('x\\n')); var most = $('.fc-cap').offsetHeight; key('Enter'); return [h, one, three, most, $('.fc-cap').offsetHeight, cmds().length];",
-        [52, 52, 100, 148, 52, 2]),
-    "nothing written is cut off when the model's name comes beside it": (
-        "hud", TEXT + WRITE + "write('Then archive it, and open the calendar on Thursday so I can check'); var a = box.offsetHeight;"
-        + ev("agent", phase="start", label="DeepSeek", text="", status=None) + "return [a, box.offsetHeight > a, box.scrollHeight <= box.offsetHeight];", [76, True, True]),
-    "what it does is told in the empty box": (
-        "hud", TEXT + ev("agent", phase="plan", label="DeepSeek", text="Opening the email", status=None) + "var a = $('.fc-input').placeholder;"
-        + ev("result", action=2, status="failed", label="Couldn’t open Notes", why="it is not there") + "return [a, $('.fc-input').placeholder];",
-        ["Opening the email", "Couldn’t open Notes: it is not there"]),
+        [38, 38, 78, 118, 38, 2]),
+    "what it does is never told, only that it could not": (
+        "hud", TEXT + ev("agent", phase="start", label="DeepSeek", text="", status=None) + ev("agent", phase="plan", label="DeepSeek", text="Opening the email", status=None)
+        + ev("note", text="hello", sub="Taking that into account") + ev("result", action=2, status="failed", label="Couldn’t open Notes", why="it is not there")
+        + ev("agent", phase="end", label="DeepSeek", text="", status="done") + "var a = [$('.fc-input').placeholder, bubble(), $('.fc-hud').textContent.trim()];"
+        + ev("reply", kind="problem", text="I got stuck.", sub="") + "return a.concat(bubble());", ["Tell OpenDive what to do", None, "", "I got stuck."]),
     "escape leaves the box and keeps what is written; it never ends text mode": (
         "hud", TEXT + WRITE + "write('half'); sent.length = 0; key('Escape'); go(100); key('Escape'); return [cmds(), box.value];", [[{"v": 1, "cmd": "leave"}] * 2, "half"]),
     "a card in text mode: return, escape, or a written answer": (
@@ -101,10 +99,14 @@ CHECKS = {
     "stop ends text mode": (
         "hud", TEXT + WRITE + "write('half'); sent.length = 0; $('.fc-stop').click();" + ev("typing", on=False) + "var a = box.value; go(400); return [cmds(), a, up()];",
         [[{"v": 1, "cmd": "stop"}], "", False]),
-    # -- the capsule and the bubble
+    # -- the orb and the bubble
     "nothing at rest": ("hud", HELLO + "return [up(), bubble(), sent[0].cmd];", [False, None, "ready"]),
-    "words as they are heard": ("hud", HELLO + LISTEN + "var a = [up(), line()];" + START + words("open notes")
-                                + "return a.concat(line(), $('.fc-words').textContent);", [True, "placeholder", "caption", "opennotes"]),
+    "a small orb without a word, which clicks go through": (
+        "hud", HELLO + LISTEN + START + words("open notes") + "var o = $('.fc-orb'); return [up(), o.offsetWidth, $('.fc-hud').textContent.trim(), layout().touch, layout().surfaces];",
+        [True, 26, "", False, []]),
+    "it glows with the sound, and is still without": (
+        "hud", HELLO + LISTEN + "var a = lvl();" + ev("level", level=0.9) + "var b = lvl(); " + ev("level", level=0.1) + "var c = lvl(); go(800); return [a, b > 0.5, c < b, lvl()];",
+        [0, True, True, 0]),
     "it goes when it is over": ("hud", HELLO + LISTEN + START + words("open notes") + END + IDLE + "go(400); return [up(), bubble()];", [False, None]),
     "an answer stays to be read, then goes": (
         "hud", HELLO + ANSWER + "var a = bubble(); go(3000); var b = bubble(); go(1500); return [a, b, bubble(), up()];",
@@ -131,24 +133,13 @@ CHECKS = {
     "a card says which keys answer it": ("hud", HELLO + CARD + "return document.querySelectorAll('.fc-card-wrap kbd').length;", 2),
     "an answered card goes": ("hud", HELLO + CARD + ev("confirm_result", id=4, answer="no") + "go(400); return has('.fc-card-wrap', 'open');", False),
     # -- stop
-    "stop clears everything and says so": (
-        "hud", HELLO + LISTEN + START + words("open notes") + QUESTION + CARD + STOPPED
-        + "return [msg(), bubble(), has('.fc-card-wrap', 'open'), $('.fc-words').textContent];", ["Stopped", None, False, ""]),
+    "stop clears everything and it goes": (
+        "hud", HELLO + LISTEN + START + words("open notes") + QUESTION + CARD + STOPPED + "go(400); return [up(), bubble(), has('.fc-card-wrap', 'open')];", [False, None, False]),
     "the stop button and escape twice": (
-        "hud", HELLO + LISTEN + "$('.fc-stop').click(); key('Escape'); go(100); key('Escape'); return cmds();", [{"v": 1, "cmd": "stop"}] * 2),
-    # -- results and the reasoning model
-    "a result that worked is not told, one that failed is": (
-        "hud", HELLO + LISTEN + ev("action", id=1, kind="app", label="Open Notes", rect=None, mode="act")
-        + ev("result", action=1, status="done", label="Opened Notes", why="", ms=5) + "var a = msg();"
-        + ev("result", action=2, status="failed", label="Couldn’t open Notes", why="", ms=5) + "return [a, msg()];", [None, "Couldn’t open Notes"]),
-    "the reasoning model's steps": (
-        "hud", HELLO + LISTEN + ev("agent", phase="start", label="DeepSeek", text="", status=None) + "var a = [msg(), $('.fc-tag').textContent];"
-        + ev("agent", phase="plan", label="DeepSeek", text="Opening the email", status=None) + "a.push(msg());"
-        + ev("agent", phase="end", label="DeepSeek", text="", status="done") + "return a.concat(msg(), $('.fc-tag').hidden);",
-        ["Looking at the screen", "DeepSeek", "Opening the email", "Done", True]),
+        "hud", TEXT + "$('.fc-stop').click();" + ev("typing", on=False) + "key('Escape'); go(100); key('Escape'); return cmds();", [{"v": 1, "cmd": "stop"}] * 2),
     # -- the shell is told what is drawn
     "the shell hears the size": (
-        "hud", HELLO + "sent.length = 0;" + LISTEN + "var a = sent[sent.length - 1]; sent.length = 0;" + IDLE + "go(1000);"
+        "hud", TEXT + "var a = layout(); sent.length = 0;" + ev("typing", on=False) + IDLE + "go(1000);"
         "var b = sent[sent.length - 1]; return [a.cmd, a.visible, a.surfaces.length, a.height > 20, b.visible];", ["layout", True, 1, True, False]),
     "the ring's page starts": ("ring", HELLO + ev("action", id=1, kind="click", label="Click: Back", rect=[10, 10, 50, 20], mode="show")
                                + "return typeof fastcu.onEvent;", "function"),

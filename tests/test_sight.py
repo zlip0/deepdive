@@ -367,7 +367,7 @@ def test_nothing_that_decides_names_a_program_a_site_or_a_kind_of_document():
     for word in ("gmail", "email", "e-mail", "inbox", "recipient", "subject", "draft", "claude", "brave", "chrome", "wikipedia",
                  "youtube", "spotify", "slack", "excel", "calendar", "invoice", "notes app", "jev"):
         assert word not in told_to_models, word
-    assert len(S.think()) < 4000 and len(S.think(True)) < 5300                                                              # short on purpose: every word costs time
+    assert len(S.think()) < 4400 and len(S.think(True)) < 5300                                                              # short on purpose: every word costs time
 
 
 def test_every_app_here_is_found_by_its_own_name():
@@ -436,7 +436,7 @@ def test_a_task_that_goes_nowhere_ends(mac):
     r = Run(mac, [{"steps": [{"do": "press", "keys": "down"}]}] * 9)
     r.display.moves = False
     r.say("find it")
-    assert len(r.thought) == 4 and r.ends() == ["failed"] and "nothing changed on the screen" in r.said()[0][1]
+    assert len(r.thought) == 4 and r.ends() == ["failed"] and "stuck" in r.said()[0][1]
     r = Run(mac, [{"steps": [{"do": "press", "keys": "down"}] * 4}] * 9, handoff__max_steps=6)
     r.say("find it")
     assert len(r.keys) == 4 + 6 and r.ends() == ["failed"] and "stopped after 6 steps" in r.said()[0][1]
@@ -559,7 +559,7 @@ def test_a_step_that_keeps_leading_back_ends_the_task(mac):
             [{"steps": [{"do": "click", "what": f"the cross, look {i}"}, {"do": "press", "keys": "return"}]} for i in range(6)])
     r.display.now = lambda: screen
     r.say("change the recipient")
-    assert r.ends() == ["failed"] and r.said() == [("problem", "I went in circles and stopped: click the cross, look 2", "")] and len(r.clicks) == 2   # not a third time
+    assert r.ends() == ["failed"] and r.said() == [("problem", "I went in circles, so I stopped. It isn't finished.", "")] and len(r.clicks) == 2   # not a third time
     assert told(r, 2)["done"][2] == "click the cross, look 1: you did this before, and it led to the same screen again"
 
 
@@ -949,6 +949,45 @@ def test_a_field_must_be_named_and_seen_or_nothing_is_typed(mac):
     assert list(d) == [] and "did not say which field" in told(r)["done"][0] and "did not say where" in told(r)["done"][1]
 
 
+def test_text_for_no_named_field_goes_where_this_task_put_the_keyboard(mac):
+    d = Draft(mac)
+    fields(mac)
+    r = Run(mac, [{"steps": [{"do": "click", "what": "message body", "at": at(BODY)}, {"do": "press", "keys": "down"}]},
+                  {"steps": [{"do": "type", "text": "hello", "at": None}]}, {"finished": True}]).say("write hello")
+    assert d.went == {"subject": "", "body": "hello"} and "you did not say where" in told(r)["done"][-1]
+
+
+def test_a_field_is_known_by_all_it_holds():
+    holds = lambda value, what: S._holds(("AXTextField", value, SUBJECT), what)                 # noqa: E731
+    assert holds("untitled folder", "untitled folder, the name being edited") and holds("notes.txt", "the notes.txt name field")
+    assert holds("notes.txt", "name field of notes.txt") and not holds("Sam", "Subject field of the email to Sam")
+    assert not holds("test", "subject field of the test email") and not holds("", "the subject") and not holds(None, "the subject")
+
+
+def test_a_click_on_nothing_in_particular_is_looked_at_before_it_is_done(mac):
+    page = {"role": "AXGroup", "frame": [100, 100, 900, 700]}
+    for thing_, looks in ((page, 2), ({"role": "AXButton", "title": "Japan", "frame": [100, 100, 900, 700]}, 1)):
+        mac.things = [element(thing_, 500)]
+        r = Run(mac, [{"steps": [{"do": "click", "what": "Japan option", "at": [500, 500]}], "finished": True}, {"finished": True}]).say("take Japan")
+        assert len(r.thought) == looks
+
+
+def test_a_button_that_shows_nothing_was_pressed_all_the_same(mac):
+    """An order was confirmed twice, as the page showed nothing after the first click."""
+    for name, pressed_ in (("Confirm", True), ("Cancel", False)):
+        mac.things = [element({"role": "AXButton", "title": name, "frame": [400, 400, 100, 40]}, 500)]
+        r = Run(mac, [{"steps": [{"do": "click", "what": "Confirm button", "at": at([400, 400, 100, 40])}]}, {"finished": True, "say": "x"}])
+        r.display.settle = lambda *a, **k: False
+        assert ("no reason to press it again" in told(r.say("confirm it"))["done"][0]) is pressed_
+
+
+def test_a_drag_does_not_take_another_thing_than_the_one_named(mac):
+    mac.things = [element({"role": "AXTextField", "value": "photo2.txt", "frame": [100, 100, 900, 700]}, 500)]
+    drag = {"do": "drag", "what": "photo1.txt file", "at": [400, 400], "to": "photo2.txt", "to_at": [500, 500]}
+    r = Run(mac, [{"steps": [drag]}, {"finished": True, "say": "x"}]).say("move it")
+    assert not mac.events and "another name" in told(r)["done"][0] and "photo2" not in told(r)["done"][0].split(":", 2)[-1]
+
+
 def test_where_the_keyboard_went_after_a_click():
     took, at = S.Pilot._took, S.H.middle(BODY)
     here = lambda f, role="AXTextArea": (role, "", f)                        # noqa: E731
@@ -1211,6 +1250,35 @@ def test_a_click_beside_the_window_in_front_is_told_and_made_when_it_is_meant(ma
     assert mac.events == [] and told(r)["done"][0].endswith(S.BEHIND)        # nor is anything typed there
 
 
+def test_a_place_just_beside_the_window_is_the_text_at_its_edge(mac, monkeypatch):
+    """The model pointed 7 points left of the window, twice: the second click went to the browser behind it (25 December)."""
+    ops, bar = window(mac, element({"role": "AXTextArea", "value": "milk\neggs", "frame": [300, 200, 1000, 600]}, 500))
+    real, eggs = ops.thing_at, (310.0, 293.0, 30.0, 14.0)
+    monkeypatch.setattr(ops, "thing_at", lambda self, pid, x, y: real(self, pid, x, y) or bar)
+    monkeypatch.setattr(ops, "window_frame", lambda self, pid: (300.0, 163.0, 1000.0, 661.0))
+    monkeypatch.setattr(ops, "words_at", lambda self, pid, x, y, said: [eggs] if said == "eggs" else [])
+
+    def clicks(do, x, *then, **more):
+        mac.events.clear()
+        place = [round(x / 1440 * 1000), round(300 / 900 * 1000)]
+        return Run(mac, [{"steps": [{"do": do, "what": "the last line of the list", "at": place, **more}, *then]}, {"finished": True, "say": "x"}]).say("change it").clicks
+    near = lambda got, want: len(got) >= 1 and all(abs(a - b) < 2 for a, b in zip(got[0], want))        # noqa: E731
+    assert near(clicks("click", 290), (320, 300))                                # into the text, on the same line
+    assert near(clicks("double_click", 290, label="eggs"), (325, 300))           # that word
+    assert clicks("double_click", 290) == []                                     # which word is not known
+    assert clicks("click", 290, {"do": "press", "keys": "delete"}) == []         # nor what this would delete
+    assert clicks("click", 200) == []                                            # too far off
+
+
+def test_what_it_did_is_not_told(mac):
+    mac.things = [element({"role": "AXButton", "title": "Confirm", "frame": [400, 400, 100, 40]}, 500)]
+    click = {"steps": [{"do": "click", "label": "Confirm", "what": "button", "at": at([400, 400, 100, 40])}]}
+    r = Run(mac, [click, {"finished": True, "did": "Confirmed the order."}]).say("confirm it")
+    assert r.ends() == ["done"] and r.said() == []
+    r = Run(mac, [{"finished": True, "did": "Read the total.", "say": "It is $48.20."}]).say("what is the total")
+    assert [t for _, t, _ in r.said()] == ["It is $48.20."]
+
+
 def test_a_near_miss_goes_to_the_one_button_beside_it(mac):
     """The bin was missed twice by a few points (25 December)."""
     bin_, bar = [1040.0, 725.0, 20.0, 20.0], element({"role": "AXGroup", "frame": [500.0, 706.0, 568.0, 60.0]}, 500)
@@ -1247,6 +1315,70 @@ def test_text_goes_to_the_one_field_right_beside_the_place(mac):
     mac.things.insert(0, element({"role": "AXGroup", "frame": [840.0, 390.0, 590.0, 80.0]}, 500))
     r = Run(mac, [{"steps": [into("the subject", "hello", at=at([900.0, 402.0, 60.0, 20.0]))]}, {"finished": True}]).say("put hello in the subject")
     assert d.went == {"subject": "hello", "body": ""} and r.ends() == ["done"]
+
+
+def test_a_near_miss_is_put_right_also_in_a_large_part_with_a_name(mac):
+    """The bin was missed by 14 points, in an email window that was named after its subject (25 December)."""
+    draft = element({"role": "AXGroup", "title": "test", "frame": [741.0, 290.0, 600.0, 576.0]}, 500)
+    window(mac, draft, element({"role": "AXButton", "title": "Discard", "frame": [1305.0, 824.0, 20.0, 20.0]}, 500))
+    r = Run(mac, [{"steps": [press(at=[1314 / 1.44, 858 / 0.9])], "finished": True}]).say("delete the draft")
+    assert r.clicks == [(1315.0, 834.0)] and len(r.thought) == 1 and r.ends() == ["done"]
+
+
+@pytest.mark.parametrize("role", ["AXRow", "AXCell"])
+def test_a_line_of_a_list_is_not_clicked_for_a_text_unless_it_is_meant(mac, role):
+    """The subject was looked for in the inbox behind the draft, and the click opened an email (25 December)."""
+    d, line = Draft(mac), [256.0, 442.0, 500.0, 40.0]
+    fields(mac)
+    mac.things.append(element({"role": role, "title": "A private email", "frame": line}, 500))
+    wrong = into("the subject", "test", at=at(line))
+    r = noted(Run(mac, [{"steps": [wrong]}, {"steps": [into("the subject", "test", at=at(SUBJECT))], "finished": True}])).say("put subject as test")
+    assert told(r)["done"][0].endswith(S.IN_LIST) and "private" not in r.thought[-1][2]
+    assert len(r.clicks) == 1 and d.went["subject"] == "test" and r.ends() == ["done"]
+    assert [e["why"] for e in r.log if e["event"] == "refused"] == [S.IN_LIST]
+    mac.events.clear()
+    r = Run(mac, [{"steps": [wrong]}, {"steps": [wrong]}, {"finished": True, "say": "x"}]).say("write it there")
+    assert len(r.clicks) == 1                                                # given again: meant
+
+
+def test_a_table_that_takes_text_is_asked_about_once(mac):
+    d = Draft(mac)
+    mac.things = [element({"role": "AXCell", "frame": f}, 500) for f in (SUBJECT, BODY)]
+    one, two = into("the first cell", "1", at=at(SUBJECT)), into("the second cell", "2", at=at(BODY))
+    r = Run(mac, [{"steps": [one, two]}, {"steps": [one, two], "finished": True}]).say("fill it in")
+    assert d.went == {"subject": "1", "body": "2"} and len(r.thought) == 2 and r.ends() == ["done"]
+
+
+def test_text_without_a_place_goes_where_the_step_before_put_the_keyboard(mac):
+    """Cmd-L or a click, and then a text without "at": twice that took another look (25 December)."""
+    d = Draft(mac, "body")
+    r = Run(mac, [{"steps": [{"do": "click", "what": "the subject"}, into("the subject", "test", at=None)], "finished": True}]).say("put subject as test")
+    assert d.went == {"subject": "test", "body": ""} and len(r.clicks) == 1 and len(r.thought) == 1 and r.ends() == ["done"]
+    d = Draft(mac)
+    r = Run(mac, [{"steps": [{"do": "click", "what": "the subject"}, into("the message text", "Hi", at=None)], "finished": True}, {"finished": True}]).say("write hi")
+    assert len(r.thought) == 2 and told(r)["done"][1].endswith(S.NO_PLACE)       # another name than what was clicked: never taken for right
+    d = Draft(mac, "subject")                                                # it had the keyboard before Cmd-L already
+    r = Run(mac, [{"steps": [{"do": "press", "keys": "cmd+l"}, into("the address bar", "x.org", at=None), {"do": "press", "keys": "return"}], "finished": True},
+                  {"finished": True}]).say("open x")
+    assert d.went["subject"] == "x.org\n" and r.clicks == [] and len(r.thought) == 2        # by keys: it has to check which field that was
+    assert told(r)["done"][1].endswith(S.NO_PLACE)
+
+
+def test_text_without_a_place_is_not_typed_when_no_step_put_the_keyboard_there(mac):
+    for before in (into("the subject", "a"), {"do": "press", "keys": "return"}, {"do": "click", "what": "x", "at": at(TITLE)}, {"do": "press", "keys": "cmd-v"}):
+        d = Draft(mac, "subject")
+        r = Run(mac, [{"steps": [before, into("the body", "never typed", at=None)]}, {"finished": True, "say": "x"}]).say("write it")
+        assert "never typed" not in str(d.went) and "did not say where" in told(r)["done"][1], before
+    d = Draft(mac, "subject")
+    r = Run(mac, [{"steps": [into("the body", "never typed", at=None)]}, {"finished": True, "say": "x"}]).say("write it")
+    assert d.went == {"subject": "", "body": ""} and "did not say where" in told(r)["done"][0]
+
+
+def test_a_step_that_was_refused_is_in_the_log(mac):
+    menus(mac, item("View", *VIEW))
+    r = noted(Run(mac, [{"steps": [{"do": "command", "name": "View > Fly"}]}, {"finished": True, "say": "x"}])).say("fly")
+    assert [(e["do"], "no command of that name" in e["why"]) for e in r.log if e["event"] == "refused"] == [("command", True)]
+    assert any("[refused] command View > Fly" in line for line in r.out) and r.ends() == ["done"]
 
 
 # -- a shortcut
@@ -1435,5 +1567,409 @@ def test_which_command_a_name_means():
     assert find("File > Save As...") == find("file: save as") == find("Save As") == ("File", "Save As…")
     assert find("\u2713 File > PDF") == find("PDF…") == ("File", "Export", "PDF…") and find("Find") == find("") == find("Nothing") == ()
     assert find("Edit > Find > Find…") == ("Edit", "Find", "Find…")
+    assert find("Table > Show A > B") == ("View", "Show A > B") and find("Edit > PDF") == ("File", "Export", "PDF…") and find("View > Find") == ()       # the wrong menu
     assert M.shortcut({"AXMenuItemCmdChar": "S", "AXMenuItemCmdModifiers": 4}) == "cmd-ctrl-s" and M.shortcut({"AXMenuItemCmdChar": "F", "AXMenuItemCmdModifiers": 8}) == "f"
     assert M.shortcut({"AXMenuItemCmdChar": "\uf700", "AXMenuItemCmdModifiers": 0}) == M.shortcut({}) == ""
+
+
+# ---------------------------------------------------------------- the name decides, where it pointed beside it
+
+def thing(role, label, *frame):
+    return {"role": role, "label": label, "frame": tuple(map(float, frame))}
+
+
+FILES = [thing("AXTextField", n, 600, 400 + 24 * i, 120, 18) for i, n in enumerate(("Archive", "budget.txt", "notes.txt", "photo1.txt", "photo2.txt", "readme.txt"))]
+MAILS = [t for i, (who, about) in enumerate((("Dana Lee", "Lunch"), ("Garden Weekly", "Newsletter"), ("Daniel Lee", "Invoice"))) for y in [100 + 42 * i]
+         for t in (thing("AXRow", "", 200, y, 1000, 42), thing("AXStaticText", who, 220, y + 11, 90, 20), thing("AXStaticText", about, 400, y + 11, 200, 20),
+                   thing("AXButton", "Archive", 1100, y + 7, 28, 28), thing("AXButton", "Delete", 1130, y + 7, 28, 28))]
+FORM = [thing("AXTextField", "To", 900, 540, 560, 41), thing("AXTextField", "Subject", 900, 581, 560, 41), thing("AXTextArea", "Message body", 900, 622, 560, 250),
+        thing("AXButton", "Send", 914, 930, 80, 30), thing("AXButton", "Compose", 16, 100, 120, 44), thing("AXStaticText", "Text", 20, 300, 60, 20)]
+
+
+@pytest.mark.parametrize("what,things,aim,field,want", [
+    ("readme.txt file in the folder window", FILES, (612, 505), False, "readme.txt"),          # it pointed at photo2.txt
+    ("notes.txt row in Finder list", FILES, (414, 440), False, "notes.txt"),                   # and here at the sidebar
+    ("the Archive folder row", FILES, None, False, "Archive"),                                 # and here nowhere
+    ("Subject field in new message", FORM, (950, 560), True, "Subject"),
+    ("To field of the compose window", FORM, (950, 600), True, "To"),
+    ("Send button at bottom of compose window", FORM, (960, 900), False, "Send"),              # "compose" only says where
+    ("document text area", FORM, (500, 500), False, None),                                     # "Text" is no name for a text area
+    ("message body area below Subject", FORM, (930, 600), True, "Message body"),
+    ("trash icon in compose window", FORM, (1440, 919), False, None),                          # it has another name here: left as it is
+    ("trash delete draft icon at bottom right of the compose window", FORM + [thing("AXButton", "Delete", 1438, 189, 28, 28)], (1440, 960), False, None),
+    ("Delete draft button in the compose window", FORM + [thing("AXButton", "Delete", 1438, 189, 28, 28)], (1440, 960), False, None),   # an email's own
+    ("Confirm green button", [thing("AXButton", "Confirm", 632, 880, 100, 45)], (677, 860), False, "Confirm"),
+    ("notes.txt selected name", FILES + [thing("AXTextField", "notes.txt", 598, 446, 90, 22)], (612, 430), False, "notes.txt"),   # being renamed
+    ("row of files", FILES, (612, 505), False, None)])
+def test_a_name_says_better_than_a_place_what_is_meant(what, things, aim, field, want):
+    got = S.named(what, things, aim, {"role": "AXTextArea", "label": "", "part": None}, field)
+    assert (got and got["label"]) == want
+
+
+def test_a_label_is_the_whole_name():
+    icon = lambda n, *f: {**thing("AXButton", n, *f), "written": False}                       # noqa: E731
+    near = FORM + [icon("Delete", 1438, 189, 28, 28), icon("Discard draft", 1430, 939, 28, 29)]
+    of = lambda label, what, aim: (S.named(f"{label}, {what}", near, aim, None, False, label) or {}).get("label")       # noqa: E731
+    assert of("Send", "green button of the compose window", (300, 300)) == "Send"                  # far off, but it can be read there
+    assert of("Delete draft", "icon in the compose window", (1440, 900)) is None                   # no part of a name
+    assert of("Delete", "trash icon in the compose window", (1440, 900)) is None                   # an icon's name can't be read: not that far off
+    assert of("Delete", "icon of the first email", (1440, 230)) == "Delete"
+    got = S.read_thought(json.dumps({"steps": [{"do": "click", "label": "Send", "what": "button", "at": [1, 2]}, {"do": "click", "label": "eggs", "what": "the word eggs", "at": [1, 2]},
+                                               {"do": "click", "label": "", "what": "trash icon", "at": [1, 2]}, {"do": "click", "label": "OK", "at": [1, 2]}]})).steps
+    assert [(s.get("label"), s["what"]) for s in got] == [("Send", "Send, button"), ("eggs", "the word eggs"), (None, "trash icon"), ("OK", "OK")]
+
+
+def test_a_word_in_a_text_is_clicked_where_it_stands(mac, monkeypatch):
+    mac.things = [element({"role": "AXTextArea", "value": "milk\neggs", "frame": [100, 100, 900, 700]}, 500)]
+    eggs = (120.0, 130.0, 40.0, 16.0)
+    for do, spots, want in (("double_click", [eggs], (140.0, 138.0)), ("click", [eggs], (160.0, 138.0)), ("double_click", [], (300.0, 115.0)),
+                            ("double_click", [eggs, (120.0, 104.0, 40.0, 16.0)], (300.0, 115.0))):       # there twice, and it can't be told which
+        mac.events.clear()
+        monkeypatch.setattr(macos.MacOps, "words_at", lambda self, pid, x, y, said: spots if said == "eggs" else [])
+        r = Run(mac, [{"steps": [{"do": do, "label": "eggs", "what": "word in the list", "at": at([300, 115, 0, 0])}]}, {"finished": True, "say": "x"}]).say("change it")
+        assert all(max(abs(a - b) for a, b in zip(c, want)) < 1.5 for c in r.clicks) and r.clicks, do
+
+
+def test_a_button_is_not_pressed_twice_unless_that_is_meant(mac):
+    mac.things = [element({"role": "AXButton", "title": "Confirm", "frame": [400, 400, 100, 40]}, 500)]
+    click = {"steps": [{"do": "click", "label": "Confirm", "what": "green button", "at": at([400, 400, 100, 40])}]}
+    r = Run(mac, [click, click, {"finished": True}])
+    r.display.differ = lambda a, b: False                                    # only a line around it changes
+    assert len(r.say("confirm it").clicks) == 1 and "not pressed again" in told(r)["done"][1] and r.ends() == ["done"] and len(r.thought) == 3
+    again = {"steps": [{**click["steps"][0], "again": True}]}
+    focus = lambda self, session: ("AXButton", None, (400.0, 400.0, 100.0, 40.0))                   # noqa: E731
+    for thoughts, clicks, says in (([click, again, {"finished": True}], 2, []),                     # it says that this is what they asked for
+                                   ([click, click, click], 1, [S.ONCE]),                            # it still sees nothing: they can tell
+                                   ([click, {"steps": [{"do": "press", "keys": "return"}]}, {"finished": True}], 1, [])):        # nor by its key
+        mac.events.clear()
+        r = Run(mac, thoughts)
+        r.display.differ = lambda a, b: False
+        r.s.pilot._field = lambda session: focus(None, session)
+        r.say("press confirm")
+        assert (len(r.clicks), [t for _, t, _ in r.said()], r.ends(), len(r.keys)) == (clicks, says, ["done"], 0)
+
+
+def test_a_word_just_picked_is_what_the_text_takes_the_place_of(mac, monkeypatch):
+    """"Change eggs to oranges" picked the word and then replaced the whole list by "oranges" (25 December, twice)."""
+    cmd_a, end = macos.parse_combo("cmd-a"), macos.parse_combo("cmd-down")
+    for picked, more, whole in (((3, 4), {"replace": True}, False), ((3, 4), {}, False), ((3, 0), {"replace": True}, True)):
+        noting(mac)
+        monkeypatch.setattr(macos.MacOps, "selection", lambda self, el: picked)
+        r = Run(mac, [{"steps": [{"do": "double_click", "what": "the word name", "at": at(BODY)}, into("name", "title", at=at(BODY), **more)]},
+                      {"finished": True, "say": "x"}]).say("change name to title")
+        assert (cmd_a in r.keys, end in r.keys, len(r.clicks)) == (whole, False, 2), more      # the double click, and no other
+        assert any(e.get("text") == "title" for e in mac.events if isinstance(e, dict)) or "title" in mac.app_elements[500].attrs["AXFocusedUIElement"].attrs["AXValue"]
+
+
+def test_text_goes_behind_what_is_there_when_nobody_put_the_cursor_anywhere(mac, monkeypatch):
+    end = macos.parse_combo("cmd-down")
+    for cursor, moves in (((0, 0), True), ((4, 0), False), ((0, 5), False)):
+        noting(mac)
+        monkeypatch.setattr(macos.MacOps, "selection", lambda self, el: cursor)
+        r = Run(mac, [{"steps": [into("the note", " more", at=at(BODY))]}, {"finished": True}]).say("add more")
+        assert (end in r.keys) is moves and r.clicks == [], cursor
+
+
+def test_a_text_is_put_back_where_the_keyboard_is_without_a_place(mac):
+    d = noting(mac)
+    r = Run(mac, [{"steps": [into("the note", "One.", replace=True)]}, {"steps": [{"do": "put_back", "into": "the note", "at": None}]}, {"finished": True}])
+    r.say("write one, no, put it back")
+    assert d.went["body"] == NOTE
+
+
+def test_a_name_that_is_still_being_edited_is_not_finished(mac, monkeypatch):
+    """A new folder and a renamed file kept their old names: return was never pressed, and it said it was finished (25 December)."""
+    for listed, thoughts, says in ((True, 3, True), (False, 1, False)):
+        d = Draft(mac, "subject")
+        monkeypatch.setattr(H.Hands, "in_a_list", lambda self, front: listed)
+        r = Run(mac, [{"steps": [into("the subject", "Reports")], "finished": True}, {"finished": True}, {"steps": [{"do": "press", "keys": "return"}], "finished": True}])
+        r.say("name it Reports")
+        assert len(r.thought) == thoughts and ("still being edited" in "".join(told(r)["done"])) is says and r.ends() == ["done"]
+        assert (macos.parse_combo("return") in r.keys) is says
+
+
+def test_a_text_after_a_picked_word_needs_no_field(mac, monkeypatch):
+    noting(mac)
+    monkeypatch.setattr(macos.MacOps, "selection", lambda self, el: (3, 4))
+    r = Run(mac, [{"steps": [{"do": "double_click", "what": "the word name", "at": at(BODY)}, {"do": "type", "text": "title", "at": None}]},
+                  {"finished": True, "say": "x"}]).say("change name to title")
+    assert "did not say which field" not in "".join(told(r)["done"]) and len(r.clicks) == 2 and [x for x in r.results() if x[1].startswith("Type")][0][0] == "done"
+
+
+def test_before_it_gives_up_it_may_still_say_that_it_is_finished(mac):
+    mac.things = [element({"role": "AXStaticText", "value": "Drafts", "frame": [100, 300, 60, 20]}, 500)]
+    look = {"steps": [{"do": "press", "keys": "down"}]}
+    r = Run(mac, [look] * 3 + [{"finished": True}])
+    r.display.differ = r.display.touched = lambda a, b: False
+    r.say("delete the draft")
+    assert r.ends() == ["done"] and r.said() == [] and S.ENOUGH in told(r)["done"][-1]
+
+
+def test_an_icon_missed_by_a_little_is_found_by_what_was_asked_for(mac):
+    """The trash icon of a draft was looked for in the text above it, up to eight times (25 December)."""
+    text = {"role": "AXTextArea", "description": "Message body", "frame": [500, 300, 560, 290]}
+    icon = lambda name, x=1010, w=28: {"role": "AXButton", "title": name, "frame": [x, 600, w, 28]}                    # noqa: E731
+    for icons, asked, hit in (([icon("Discard draft")], "delete the draft", True), ([icon("Discard draft")], "remove it", False),
+                              ([icon("Archive")], "delete the draft", False), ([icon("Send draft", 970, 90)], "delete the draft", False),       # no icon
+                              ([icon("Discard draft"), icon("Keep draft", 970)], "delete the draft", False)):           # which of the two is not known
+        mac.events.clear()
+        mac.things = [element(t, 500) for t in (text, *icons)]
+        page = {"role": "AXWindow", "frame": [0, 100, 1440, 800], "children": [text, *icons]}
+        mac.app_elements[500].attrs["AXFocusedWindow"] = element(page, 500)
+        r = Run(mac, [{"steps": [{"do": "click", "what": "trash can icon at the bottom right", "at": at([1000, 540, 40, 20])}]}, {"finished": True, "say": "x"}]).say(asked)
+        assert (len(r.clicks) == 1 and r.clicks[0][1] > 600) is hit, (icons, asked)
+        assert "Discard" not in json.dumps({k: v for k, v in told(r).items() if k != "controls"})         # its name is told in the list alone
+
+
+def test_a_thing_with_another_name_beside_the_place_is_not_taken_for_the_one_named(mac):
+    """"Select All" was looked for right beside the button that closes the window, and that was clicked (25 December)."""
+    click = lambda label: {"steps": [{"do": "click", "label": label, "what": "item of the menu", "at": at([385, 410, 10, 10])}]}       # noqa: E731
+    for name, label, hit in (("", "Select All", False), ("Close", "Select All", False), ("Select everything", "Select All", True)):
+        mac.events.clear()
+        button = {"role": "AXButton", "title": name, "frame": [398, 405, 20, 20]}
+        mac.things = [element(t, 500) for t in (button, {"role": "AXGroup", "frame": [100, 100, 900, 700]})]
+        r = Run(mac, [click(label), {"finished": True, "say": "x"}]).say("select all")
+        assert not any(398 <= x <= 418 for x, _ in r.clicks) or hit, name
+
+
+def test_the_word_it_quotes_is_the_word_that_is_clicked(mac, monkeypatch):
+    mac.things = [element({"role": "AXTextArea", "value": "eggs\nbread", "frame": [100, 100, 900, 700]}, 500)]
+    monkeypatch.setattr(macos.MacOps, "words_at", lambda self, pid, x, y, said: [(120.0, 130.0, 40.0, 14.0)] if said == "bread" else [])
+    for what, y in (("after 'bread', end of the last line", 137), ("the text\u2019s end, it isn't far", 122), ("between 'eggs' and 'bread'", 122)):
+        mac.events.clear()
+        r = Run(mac, [{"steps": [{"do": "click", "what": what, "at": at([170, 112, 20, 20])}]}, {"finished": True, "say": "x"}]).say("add a line")
+        assert len(r.clicks) == 1 and abs(r.clicks[0][1] - y) < 1.5, what
+
+
+def test_what_the_last_step_opened_can_be_written_into_without_a_place(mac):
+    """A new folder's name was ready to be typed, or the app had just come up, and the text was turned down for naming no field."""
+    d = Draft(mac)
+    fields(mac)
+
+    def opened():
+        d.to("body")                                                         # it gets the keyboard a moment after the step
+        return {"steps": [{"do": "type", "text": "hello", "at": None}]}
+    r = Run(mac, [{"steps": [{"do": "press", "keys": "cmd-n"}]}, opened, {"finished": True}]).say("write hello in a new one")
+    assert d.went["body"] == "hello" and "did not say which" not in "".join(told(r)["done"])
+    d = Draft(mac, "body")
+    r = Run(mac, [{"steps": [{"do": "type", "text": "hello", "at": None}]}, {"finished": True, "say": "x"}]).say("write hello")
+    assert d.went["body"] == "" and "did not say which" in told(r)["done"][0]                                 # none of its own steps
+
+
+def test_what_was_undone_is_not_undone_once_more_unless_that_is_meant(mac):
+    """"Undo that" worked, then the model pressed it again and wrote the undone text anew (25 December)."""
+    undo = {"steps": [{"do": "press", "keys": "cmd-z"}]}
+    more = {"steps": [{"do": "press", "keys": "cmd-z", "again": True}]}
+    for thoughts, presses in (([undo, {"finished": True}], 2), ([undo, undo, {"finished": True}], 2), ([undo, undo, undo], 2), ([undo, more, {"finished": True}], 3)):      # (putting it back takes two)
+        d = noting(mac)
+        r = Run(mac, [{"steps": [into("the note", "done", replace=True)]}, {"finished": True}, *thoughts])
+        r.say("replace it with done")
+        mac.events.clear()
+        d.undoes = False
+        r.say("undo that")
+        assert d.went["body"] == NOTE and r.keys.count(macos.parse_combo("cmd-z")) == presses and r.ends()[-1] == "done" and r.said() == [], thoughts
+
+
+def test_a_scroll_needs_no_place_and_a_text_field_that_is_pointed_at_no_name(mac):
+    r = Run(mac, [{"steps": [{"do": "scroll", "way": "down", "what": "the page", "at": None}]}, {"finished": True, "say": "x"}]).say("scroll down")
+    assert "did not say where" not in "".join(told(r)["done"]) and r.results()[0][0] == "done"
+    d = Draft(mac)
+    fields(mac)
+    Run(mac, [{"steps": [{"do": "type", "text": "hello", "at": at(BODY)}]}, {"finished": True}]).say("write hello in the body")
+    assert d.went == {"subject": "", "body": "hello"}
+
+
+def test_what_bears_another_name_than_the_label_is_not_clicked(mac):
+    """It said "Japan", pointed at "France", and France was chosen (25 December)."""
+    click = lambda label: {"steps": [{"do": "click", "label": label, "what": "option of the list", "at": at([400, 400, 100, 20])}]}        # noqa: E731
+    for role, title, value, label, times, clicks in (
+            ("AXMenuItem", "France", None, "Japan", 1, 0), ("AXMenuItem", "France", None, "Japan", 2, 0), ("AXMenuItem", "Japan", None, "Japan", 1, 1),
+            ("AXButton", "Close", None, "Dismiss", 1, 0), ("AXButton", "Close", None, "Dismiss", 2, 1),           # its hidden name may be another one
+            ("AXButton", "", None, "Dismiss", 1, 1), ("AXPopUpButton", "Country", "Australia", "Australia", 1, 1), ("AXButton", "Reply to Dana", None, "Reply", 1, 1)):
+        mac.events.clear()
+        mac.things = [element({"role": role, "title": title, "frame": [400, 400, 100, 20], **({"value": value} if value else {})}, 500)]
+        r = Run(mac, [click(label)] * times + [{"finished": True, "say": "x"}]).say("take it")
+        assert len(r.clicks) == clicks, (role, title, label, times)
+        assert "France" not in r.thought[-1][2]
+
+
+# ---------------------------------------------------------------- the list of buttons and fields
+
+def page(mac, *things, **window):
+    """The window in front with these things in it, which also lie where they say."""
+    mac.things = [element(t, 500) for t in things]
+    mac.app_elements[500].attrs["AXFocusedWindow"] = element({"role": "AXWindow", "title": "Private title", "frame": [0, 100, 1440, 800], "children": list(things), **window}, 500)
+
+
+def btn(name, x, y, w=100, h=30, role="AXButton", **more):
+    return {"role": role, "title": name, "frame": [x, y, w, h], **more}
+
+
+def test_the_list_holds_buttons_and_fields_and_nothing_that_is_private(mac):
+    row = {"role": "AXRow", "frame": [100, 300, 400, 20], "children": [btn("", 100, 300, 300, 20, role="AXTextField", value="salary.xlsx", description="salary.xlsx")]}
+    form = {"role": "AXWebArea", "title": "Private page", "frame": [600, 100, 700, 700], "children": [
+        {"role": "AXCell", "frame": [600, 300, 400, 30], "children": [btn("Card number", 600, 300, 200, 30, role="AXTextField", value="4111")]},
+        {"role": "AXLink", "title": "Private link", "frame": [600, 400, 100, 20]}, {"role": "AXStaticText", "value": "Private text", "frame": [600, 430, 100, 20]},
+        btn("Below the fold", 600, 5000), btn("Country", 600, 460, role="AXPopUpButton", value="Private choice")]}
+    page(mac, btn("Send", 100, 200), row, form, btn("Private tab", 100, 110, role="AXRadioButton", subrole="AXTabButton"),
+         btn("", 10, 110, 16, 16, subrole="AXCloseButton"), btn("Private words", 100, 500, role="AXTextArea", value="Private words"), btn("x" * 90, 100, 600))
+    got = macos.MacOps(ax.MacReader()).controls(500, S.EVERYWHERE)
+    assert {(c["kind"], c["name"]) for c in got} == {("button", "Send"), ("button", "close this window"), ("field", "Card number"), ("dropdown", "Country"), ("field", ""), ("button", "x" * 59 + "\u2026")}
+    r = Run(mac, [{"finished": True, "say": "Hello."}]).say("hello")
+    sent = r.thought[-1][2]
+    x, y = at([100, 200, 100, 30])
+    assert ["Send #1", "button", pytest.approx(x, abs=1), pytest.approx(y, abs=1)] in told(r)["controls"]
+    assert not any(w in sent for w in ("Private", "salary", "4111", "Below", "AX"))
+
+
+def test_a_thing_is_picked_by_its_number(mac):
+    page(mac, btn("Send", 100, 200), btn("Discard", 300, 200))
+    r = Run(mac, [{"steps": [{"do": "click", "id": "Discard #2", "at": None}]}, {"finished": True}]).say("discard it")
+    assert r.clicks == [(350.0, 215.0)] and told(r)["done"][0].startswith("click Discard, button") and r.ends() == ["done"]
+    for step, says in (({"do": "click", "id": "Discard #2", "label": "Send"}, S.OTHER_NUMBER.format("Discard")), ({"do": "click", "id": 2}, S.NO_NAME), ({"do": "click", "id": "2"}, S.NO_NAME),
+                       ({"do": "click", "id": "Send #9"}, "did not say"), ({"do": "click", "id": True}, "did not say"), ({"do": "click", "id": "Trash"}, "did not say"),
+                       ({"do": "type", "id": "Send #1", "text": "hello"}, "no text field")):
+        mac.events.clear()
+        r = Run(mac, [{"steps": [{"at": None, **step}]}, {"finished": True, "say": "x"}]).say("send it")
+        assert r.clicks == [] and says in told(r)["done"][0], step
+
+
+def test_a_number_one_line_off_is_noticed_by_the_name(mac):
+    """Asked to tick "Gift wrap" it gave the number of "Add a note", alone, and called it done (25 December). The name is part of the id since."""
+    page(mac, btn("Gift wrap", 100, 200, role="AXCheckBox"), btn("Add a note", 100, 240, role="AXCheckBox"))
+    r = Run(mac, [{"steps": [{"do": "click", "id": "Gift wrap #2", "at": None}], "finished": True},
+                  {"steps": [{"do": "click", "id": "Gift wrap #1", "at": None}], "finished": True}]).say("tick gift wrap")
+    assert r.clicks == [(150.0, 215.0)] and S.OTHER_NUMBER.format("Add a note") in told(r)["done"][0] and r.ends() == ["done"]
+
+
+def test_a_name_that_is_a_sign_or_a_number_is_told_apart(mac):
+    page(mac, btn("+", 100, 200), btn("\u2212", 100, 240), btn("7", 100, 280), btn("", 100, 320))
+    for given, y in (("+ #1", 215), ("\u2212 #1", 0), ("7 #3", 295), ("7", 295), ("#4", 335), ("4", 335), ("+ #4", 0), ("\u2212", 255)):
+        mac.events.clear()
+        r = Run(mac, [{"steps": [{"do": "click", "id": given, "at": None}]}, {"finished": True, "say": "x"}]).say("press it")
+        assert [c[1] for c in r.clicks] == ([y] if y else []), given
+
+
+def test_the_name_beside_a_number():
+    listed = [{"name": n} for n in ("Gift wrap", "Add a note", "Reply", "Send reply", "Close", "Close and keep draft", "To", "Row", "", "Save As\u2026")]
+    for wrote, name, right in (("Gift wrap", "Gift wrap", True), ("gift wrap checkbox", "Gift wrap", True), ("Gift wrap", "Add a note", False),
+                               ("Gift wrap, the one above Add a note", "Add a note", False), ("Gift wrap, the one above Add a note", "Gift wrap", True),
+                               ("Send reply", "Reply", False), ("Send reply", "Send reply", True), ("Close and keep draft", "Close", False), ("Close", "Close", True),
+                               ("the To field", "To", True), ("To", "Gift wrap", False), ("Row", "Row", True), ("", "Reply", False), ("", "", True),
+                               ("the text", "", True), ("Reply", "", False), ("a thing to wrap", "Add a note", False), ("wrap it", "Gift wrap", True), ("Save as", "Save As\u2026", True)):
+        assert (S._misnamed(wrote, name, listed) == "") is right, (wrote, name)
+
+
+def test_of_several_with_one_name_only_the_one_in_the_row_it_means_is_clicked(mac):
+    """Each email has a "Delete": the number of another row would delete the wrong one."""
+    rows = [t for i, who in enumerate(("Dana Lee", "Chess Club", "Garden Weekly")) for t in
+            ({"role": "AXStaticText", "value": who, "frame": [100, 200 + 40 * i, 200, 20]}, btn("Delete", 900, 196 + 40 * i, 28, 28))]
+    page(mac, *rows)
+    for nr, what, clicks, says in (("Delete #2", "Delete button of the Chess Club row", 1, ""), ("Delete #1", "Delete button of the Chess Club row", 0, S.OTHER_ROW),
+                                   ("Delete #3", "row of Chess Club", 0, S.OTHER_ROW),
+                                   ("Delete #2", "the row of Chess Club", 1, ""), (2, "the row of Chess Club", 0, S.OTHER_NUMBER.format("Delete")),
+                                   (2, None, 0, S.NO_NAME), ("Delete #2", None, 0, S.WHICH), ("Delete #2", "Delete button", 0, S.WHICH), ("Delete", "row of Chess Club", 0, "did not say")):
+        mac.events.clear()
+        r = Run(mac, [{"steps": [{"do": "click", "id": nr, "at": None, **({"what": what} if what else {})}]}, {"finished": True, "say": "x"}]).say("delete the chess email")
+        assert len(r.clicks) == clicks and says in told(r)["done"][0], (nr, what)
+        assert "Dana" not in r.thought[-1][2]
+    assert r.clicks == [] or abs(r.clicks[0][1] - 250) < 1
+
+
+def test_a_thing_that_moved_is_found_again_but_never_guessed(mac):
+    """The first of three was deleted, so the others moved up: the number of the third would now be the one below it."""
+    def after(*things):
+        def moved():
+            page(mac, *things)
+            return {"steps": [{"do": "click", "id": before[0]["title"] + " #1", "what": "in the first row", "at": None}]}
+        return moved
+    for before, now, clicks in (([btn("Save", 100, 200)], [btn("Save", 100, 260)], [(150.0, 275.0)]), ([btn("Save", 100, 200)], [btn("Close", 100, 200)], []),
+                                ([btn("Delete", 900, y) for y in (200, 240, 280)], [btn("Delete", 900, y) for y in (200, 240)], []),
+                                ([btn("Save", 100, 200)], [btn("Save", 100, 200), {"role": "AXGroup", "frame": [0, 100, 1440, 800]}], [])):       # something lies over it
+        mac.events.clear()
+        page(mac, *before)
+        r = Run(mac, [after(*now), {"finished": True, "say": "x"}]).say("do it")
+        assert r.clicks == clicks and (clicks or told(r)["done"][0].endswith(S.GONE)), now
+
+
+def test_text_goes_into_the_field_with_that_number_and_a_word_in_a_text_is_found(mac, monkeypatch):
+    d = Draft(mac)
+    page(mac, btn("Subject", *SUBJECT, role="AXTextField"), btn("Message", *BODY, role="AXTextArea"))
+    for says in ({"id": "Message #2"}, {"id": 2, "into": "Message"}, {"id": 2, "what": "Message"}, {"id": "Message"}):  # refused under "what" (26 December)
+        d.went.update(body="")
+        r = Run(mac, [{"steps": [{"do": "type", **says, "text": "hello", "at": None}]}, {"finished": True}]).say("write hello in the message")
+        assert "not done" not in told(r)["done"][0], says
+    assert d.went == {"subject": "", "body": "hello"} and r.ends() == ["done"] and "into Message" in told(r)["done"][0]
+    for spots, clicks in (([(900.0, 500.0, 40.0, 14.0)], 2), ([(900.0, 500.0, 40.0, 14.0), (900.0, 540.0, 40.0, 14.0)], 0)):
+        mac.events.clear()
+        monkeypatch.setattr(macos.MacOps, "words_at", lambda self, pid, x, y, said: spots)
+        r = Run(mac, [{"steps": [{"do": "double_click", "id": "Message #2", "label": "eggs", "at": None}]}, {"finished": True, "say": "x"}]).say("change eggs")
+        assert len(r.clicks) == clicks and all(abs(c[0] - 920) < 1 and abs(c[1] - 507) < 1 for c in r.clicks)
+
+
+def test_what_is_written_on_a_list_to_choose_from_finds_it():
+    country = {**thing("AXPopUpButton", "Country", 500, 560, 120, 30), "value": "Australia"}
+    of = lambda label, aim: S.named(f"{label}, the dropdown of the form", [country], aim, None, False, label)       # noqa: E731
+    assert of("Australia", (586, 657)) is country and of("Country", (586, 657)) is country and of("Japan", (586, 657)) is None
+
+
+def test_a_click_beside_an_icon_says_what_is_there(mac):
+    for role, says in (("AXTextArea", "inside a text field"), ("AXGroup", "nothing to click at exactly that place")):
+        mac.things = [element({"role": role, "frame": [100, 100, 900, 700]}, 500)]
+        r = Run(mac, [{"steps": [{"do": "click", "what": "trash icon at the bottom", "at": [500, 500]}]}, {"finished": True, "say": "x"}])
+        r.display.differ = lambda a, b: False
+        assert says in told(r.say("delete the draft"))["done"][0], role
+
+
+def test_which_of_several_with_the_same_name():
+    of = lambda what, aim: S.named(what, MAILS, aim, None)                   # noqa: E731
+    assert of("archive icon on the Garden Weekly newsletter row", (1114, 205))["frame"][1] == 149            # it pointed two lines lower
+    assert of("Archive button", (1110, 160))["frame"][1] == 149              # the nearest by far
+    assert of("Archive button", (700, 142)) is None and of("Archive button", None) is None                   # it can't be told
+    page = [thing("AXStaticText", "Country", 440, 480, 60, 20), thing("AXPopUpButton", "Country", 510, 476, 120, 30)]
+    assert S.named("Country dropdown", page, (470, 520), None)["role"] == "AXPopUpButton"                    # not the word beside it
+
+
+def test_an_app_that_answers_with_what_it_showed_before_is_asked_again(mac, monkeypatch):
+    """Brave, right after scrolling: the first answer to what lies at a place was the page, the second the button."""
+    button = {"role": "AXButton", "label": "Confirm", "frame": (100.0, 100.0, 90.0, 40.0), "part": ("AXButton", (100.0, 100.0, 90.0, 40.0))}
+    page, asked_ = {"role": "AXGroup", "label": "", "frame": (0.0, 0.0, 900.0, 900.0), "part": None}, []
+    monkeypatch.setattr(macos.MacOps, "things_around", lambda *a: [thing("AXButton", "Confirm", 100, 100, 90, 40)])
+    monkeypatch.setattr(macos.MacOps, "thing_at", lambda self, pid, x, y: asked_.append((x, y)) or (
+        button if S.inside(button["frame"], (x, y)) and asked_.count((x, y)) > 1 else page))
+    r = Run(mac, [{"steps": [{"do": "click", "what": "Confirm button", "at": [300, 300]}]}, {"finished": True}]).say("confirm it")
+    assert r.clicks == [(145.0, 120.0)]
+
+
+def test_a_click_goes_to_what_bears_the_name_and_only_when_it_can_be_reached(mac):
+    rows = {"role": "AXWindow", "title": "Private", "frame": [0, 0, 1440, 900], "children": [
+        {"role": "AXTextField", "value": n, "frame": [600, 400 + 24 * i, 120, 18]} for i, n in enumerate(("photo2.txt", "readme.txt"))]}
+    mac.app_elements[500].attrs["AXFocusedWindow"] = element(rows, 500)
+    step = lambda **k: [{"steps": [{"do": "double_click", "what": "readme.txt file in the list", **k}]}, {"finished": True}]     # noqa: E731
+    r = noted(Run(mac, step(at=at([600, 400, 120, 18])))).say("open readme")
+    assert {e["pos"] for e in mac.events if "pos" in e} == {(660.0, 433.0)}
+    assert [e["by"] for e in r.log if e["event"] == "own"] == ["name"]
+    assert "photo2" not in json.dumps([t[2] for t in r.thought])             # what else is there stays on this Mac
+    mac.events.clear()
+    rows["children"].append({"role": "AXGroup", "frame": [580, 410, 300, 80], "children": [{"role": "AXButton", "title": "OK", "frame": [590, 415, 200, 60]}]})
+    mac.app_elements[500].attrs["AXFocusedWindow"] = element(rows, 500)      # something lies over it
+    Run(mac, step(at=at([600, 400, 120, 18]))).say("open readme")
+    assert (660.0, 433.0) not in {e["pos"] for e in mac.events if "pos" in e}
+
+
+def test_a_step_without_a_place_is_done_when_only_one_thing_has_that_name(mac):
+    mac.app_elements[500].attrs["AXFocusedWindow"] = element({"role": "AXWindow", "frame": [0, 0, 1440, 900], "children": [
+        {"role": "AXButton", "title": "Confirm", "frame": [600, 700, 100, 40]}]}, 500)
+    for what, clicks in (("green Confirm button", 1), ("green button", 0)):
+        mac.events.clear()
+        r = Run(mac, [json.dumps({"steps": [{"do": "click", "what": what}]}), {"finished": True, "say": "x"}]).say("confirm")
+        assert sum(e.get("mouse") == 1 for e in mac.events) == clicks and ("did not say where" in told(r)["done"][0]) is not bool(clicks)
+
+
+def test_a_place_written_into_the_words_counts():
+    got = S.read_thought(json.dumps({"steps": [
+        {"do": "click", "what": "Rename in the menu at [494, 622]"}, {"do": "type", "into": "Subject field [790, 593]", "text": "see [1, 2]"},
+        {"do": "drag", "what": "a", "at": [1, 2], "to": "b at [3, 4]"}, {"do": "click", "what": "cell at [5, 6]", "at": [7, 8]}, {"do": "click", "what": "b"}]})).steps
+    assert [(s.get("what") or s.get("into"), s.get("aim"), s.get("aim_end")) for s in got] == [
+        ("Rename in the menu", [494, 622], None), ("Subject field", [790, 593], None), ("a", [1, 2], [3, 4]), ("cell", [7, 8], None)]
+    assert got[1]["text"] == "see [1, 2]"

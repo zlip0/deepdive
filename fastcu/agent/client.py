@@ -1,15 +1,20 @@
 """Asking a model over Chat Completions: one JSON answer per call, over a connection that stays open between the
-steps of a task (a new one costs 60 to 150 ms). Standard library only.
+steps of a task (a new one costs 60 to 150 ms). Of 112 answers 6 took 4 to 13 seconds instead of 1.3 (25 December 2026): when none
+came after AGAIN_S the same is asked once more, on another connection, and the first answer counts. Standard library only.
 """
 from __future__ import annotations
 
 import base64
 import http.client
 import json
+import queue
 import ssl
 import threading
 
 from ..settings import OFF
+
+AGAIN_S = 3.0             # no answer by then: ask once more
+QUICK = (OFF, "low")      # with more thinking than this an answer may well take longer
 
 
 class ModelError(RuntimeError):
@@ -60,17 +65,44 @@ class Client:
         """The answer's text. image: a picture, or two: (before the last steps, now)."""
         seconds = self.TIMEOUT_S if self.thinking == OFF else self.TIMEOUT_THINKING_S
         try:
-            out = self.send("POST", "/chat/completions", self.body(system, user, image), seconds)
+            out, which = self.ask(self.body(system, user, image), seconds)
         except ModelError as e:
             if e.code != 400 or self.plain:
                 raise
             self.plain = True
-            out = self.send("POST", "/chat/completions", self.body(system, user, image), seconds)
-        self.used = self.usage(out)
+            out, which = self.ask(self.body(system, user, image), seconds)
+        self.used = self.usage(out) | ({"asked_twice": f"answer {which} came first"} if which else {})
         try:
             return str(out["choices"][0]["message"].get("content") or "").strip()
         except (KeyError, IndexError, TypeError, AttributeError):
             raise ModelError(f"{self.NAME}'s answer could not be read") from None
+
+    def ask(self, body: dict, seconds: float) -> tuple[dict, int]:
+        """(the answer, which of the two requests it came from; 0 when one was enough)"""
+        if self.thinking not in QUICK:
+            return self.send("POST", "/chat/completions", body, seconds), 0
+        came: queue.Queue = queue.Queue()
+
+        def start(which: int) -> None:
+            def run():
+                try:
+                    came.put((which, self.send("POST", "/chat/completions", body, seconds), None))
+                except Exception as e:               # noqa: BLE001 - raised below, where the answer is waited for
+                    came.put((which, None, e))
+            threading.Thread(target=run, name="fastcu-ask", daemon=True).start()
+        start(1)
+        try:
+            _, out, error = came.get(timeout=AGAIN_S)
+            which = 0
+        except queue.Empty:
+            start(2)
+            which, out, error = came.get()
+            if error is not None:                    # the other one may still answer; when neither does, the first says why
+                other = came.get()
+                which, out, error = other if other[2] is None or other[0] == 1 else (which, out, error)
+        if error is not None:
+            raise error
+        return out, which
 
     def usage(self, out: dict) -> dict:
         """Tokens: sent, of them seen before; answered, of them thinking."""

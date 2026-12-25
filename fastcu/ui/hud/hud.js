@@ -1,5 +1,5 @@
-/* The capsule at the bottom of the screen (a level meter and one line of text; in text mode, a text box) and, above it, the bubble with what OpenDive says
-   and the card with a question. Driven only by engine events (fastcu/ui/events.py). What an action does is seen in the app it
+/* The orb at the top of the screen, which glows with the sound it hears (in text mode, a small text box), and below it the bubble with
+   what OpenDive says and the card with a question. It never tells what is being done. Driven only by engine events (fastcu/ui/events.py). What an action does is seen in the app it
    acts on, and as a ring at its target (ring.js).
 
      window.fastcu.onEvent(e)     every event arrives here
@@ -62,32 +62,22 @@
     return n;
   }
   function text(tag, cls, s) { var n = el(tag, cls); n.textContent = s; return n; }
-  // an address, a URL or a path keeps its case ("sam@example.com" is not "Sam@example.com")
-  function cap(s) { return s && !/[@/]|^[a-z0-9-]+\.[a-z]{2,}\b/.test(s) ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
-  var MSG_MS = 3000, MSG_MIN_MS = 1400, MSG_BEAT_MS = 1400, HIDE_MS = 260, CAPTION_HOLD_MS = 1600;
-  var AGENT_END = { done: "Done", shown: "Shown, nothing done", stopped: "Stopped", failed: "Couldn’t finish" };
+  var HIDE_MS = 260;
   // how long the bubble stays: time to notice it, plus time to read it
   function readingMs(s) { return Math.min(16000, 2600 + 62 * s.length); }
 
   // ------------------------------------------------------------------ the HUD
   function HUD(mount) {
     this.mount = mount;
-    this.mode = "act";
     this.state = "idle";
-    this.shownState = "idle";
-    this.words = [];
     this.actions = {};
     this.card = null;
     this.typing = false;                   // text mode
     this.inCommand = false;
     this.lastEsc = -1e9;
-    this.msg = null;                       // the one-line message that has the caption's place now
-    this.queue = [];                       // messages waiting for it
-    this.sticky = null;                    // what the reasoning model does now (stays until it is done)
-    this.agent = null;
     this.bubble = null;                    // what OpenDive says now
     this.shown = false;                    // on screen (the shell hides its panel when false)
-    this.capShown = false;                 // the capsule itself (the bubble can be there without it)
+    this.capShown = false;                 // the orb or the box itself (the bubble can be there without it)
     this.seen = {};                        // errors already shown (the shell repeats its notices)
     this.build();
   }
@@ -98,27 +88,19 @@
     root.setAttribute("aria-label", "OpenDive");
     root.setAttribute("data-visible", "false");
     root.innerHTML =
-      '<div class="fc-bubble-wrap"><div class="fc-bubble fc-surface" role="status" aria-live="polite"></div></div>' +
-      '<div class="fc-card-wrap"><div class="fc-card fc-surface" role="alertdialog" aria-modal="false"></div></div>' +
-      '<div class="fc-cap fc-surface" data-state="idle" data-line="caption">' +
-      '  <div class="fc-orb" aria-hidden="true"><i></i><i></i><i></i><i></i></div>' +
-      '  <div class="fc-line"><div class="fc-words"></div><div class="fc-ph"></div><div class="fc-msg"></div></div>' +
-      '  <textarea class="fc-input" rows="1" maxlength="20000" aria-label="Tell OpenDive what to do"></textarea>' +
-      '  <span class="fc-tag" hidden></span>' +
-      '  <button class="fc-stop" type="button" title="Stop" aria-label="Stop"><i></i></button>' +
+      '<div class="fc-cap">' +
+      '  <div class="fc-orb" aria-hidden="true"></div>' +
+      '  <textarea class="fc-input" rows="1" maxlength="20000" aria-label="Tell OpenDive what to do" placeholder="Tell OpenDive what to do"></textarea>' +
+      '  <button class="fc-stop" type="button" title="Stop and forget" aria-label="Stop"><i></i></button>' +
       '  <div class="fc-sr" aria-live="polite"></div>' +
-      '</div>';
+      '</div>' +
+      '<div class="fc-card-wrap"><div class="fc-card fc-surface" role="alertdialog" aria-modal="false"></div></div>' +
+      '<div class="fc-bubble-wrap"><div class="fc-bubble fc-surface" role="status" aria-live="polite"></div></div>';
     this.mount.appendChild(root);
     var q = function (s) { return root.querySelector(s); };
     this.root = root;
     this.cap = q(".fc-cap");
-    this.orb = q(".fc-orb");
-    this.line = q(".fc-line");
-    this.wordsEl = q(".fc-words");
-    this.phEl = q(".fc-ph");
-    this.msgEl = q(".fc-msg");
     this.input = q(".fc-input");
-    this.tagEl = q(".fc-tag");
     this.stopBtn = q(".fc-stop");
     this.live = q(".fc-sr");
     this.cardWrap = q(".fc-card-wrap");
@@ -136,7 +118,7 @@
       self.drafting = some;
       self.growInput();
     });
-    this.cap.addEventListener("mousedown", function (ev) {      // anywhere on the capsule is in the box
+    this.cap.addEventListener("mousedown", function (ev) {      // anywhere on the pill is in the box
       if (!self.typing || ev.target === self.input || self.stopBtn.contains(ev.target)) return;
       ev.preventDefault();
       self.input.focus();
@@ -152,8 +134,8 @@
   HUD.prototype.reportLayout = function () {
     if (!document.documentElement.classList.contains("fc-native")) return;
     var root = this.root, surfaces = [];
-    // (the bubble draws its own material, so that it can move and fade as one: the shell only makes room for it)
-    var parts = [this.capShown ? this.cap : null, this.cardWrap.classList.contains("open") ? this.cardEl : null];
+    // (the orb and the bubble draw their own material, so that it can move and fade as one: the shell only makes room for it)
+    var parts = [this.capShown && this.typing ? this.cap : null, this.cardWrap.classList.contains("open") ? this.cardEl : null];
     parts.forEach(function (n) {             // layout boxes (offset*), not the boxes of a transition in flight
       if (!n || n.offsetHeight <= 1) return;
       var rad = Math.min(parseFloat(getComputedStyle(n).borderTopLeftRadius) || 0, n.offsetHeight / 2);   // the glass piece's corner radius
@@ -161,7 +143,7 @@
     });
     var r = { width: root.offsetWidth, height: root.offsetHeight };
     fastcu.send({ cmd: "layout", width: Math.ceil(r.width), height: Math.ceil(r.height), surfaces: this.shown ? surfaces : [],
-                  visible: this.shown, fading: !!(this.shown && this.hideTask) });
+                  visible: this.shown, touch: !!(this.typing || this.card || this.bubble), fading: !!(this.shown && this.hideTask) });
   };
 
   HUD.prototype.onKey = function (ev) {
@@ -191,7 +173,8 @@
   HUD.prototype.on_typing = function (e) {
     this.typing = e.on;
     this.cap.classList.toggle("typing", e.on);
-    this.stopBtn.title = e.on ? "Stop and forget" : "Stop";
+    this.cap.classList.toggle("fc-surface", e.on);
+    this.reportLayout();
     if (e.on) { this.input.focus({ preventScroll: true }); return; }
     this.input.blur();
     this.setInput("");
@@ -220,123 +203,46 @@
     if (f) { f.call(this, e); this.sync(); }
   };
 
-  HUD.prototype.on_hello = function (e) {
-    this.clearWords();
+  HUD.prototype.on_hello = function () {
     this.closeCard();
     this.actions = {};
-    this.queue = [];
-    this.endMsg(true);
-    this.sticky = this.agent = null;
     this.inCommand = false;
-    this.mode = e.mode;
     if (this.typing) this.on_typing({ on: false });
     this.closeBubble();
     this.seen = {};
   };
 
   HUD.prototype.on_state = function (e) {
-    var self = this, prev = this.state;
     this.state = e.state;
-    fastcu.cancel(this.stateTask);
-    if (e.state === "stopped") {
-      var busy = this.inCommand || this.card || this.agent || this.msg || /acting|thinking|confirming/.test(prev);
-      this.queue = [];
-      this.endMsg(true);
-      this.sticky = this.agent = null;
-      this.closeCard();
-      this.closeBubble();
-      this.clearWords();
-      if (busy) this.message("Stopped", { ms: MSG_MIN_MS });
-      this.showState("stopped");
-    } else if (e.state === "thinking") {   // shown only if it lasts: no flicker for quick calls
-      this.stateTask = fastcu.later(120, function () { self.thinkingSince = fastcu.now(); self.showState("thinking"); self.sync(); });
-    } else if (this.shownState === "thinking" && fastcu.now() - (this.thinkingSince || 0) < 300) {
-      this.stateTask = fastcu.later(300 - (fastcu.now() - this.thinkingSince), function () { self.showState(self.state); self.sync(); });
-    } else if (e.state === "idle" && this.findMsg("stopped")) {
-      /* the stop square stays while the line says "Stopped" */
-    } else {
-      this.showState(e.state);
-    }
+    if (e.state !== "stopped") return;
+    this.inCommand = false;
+    this.closeCard();
+    this.closeBubble();
   };
 
-  HUD.prototype.showState = function (s) {
-    this.shownState = s;
-    this.cap.setAttribute("data-state", s);
-  };
-
+  // the glow follows the sound
   HUD.prototype.on_level = function (e) {
     var self = this;
-    this.lvl = (this.lvl || 0) * 0.35 + Math.max(0, Math.min(1, e.level)) * 0.65;
-    this.orb.style.setProperty("--lvl", this.lvl.toFixed(3));
-    this.cap.classList.add("has-level");
+    this.glow((this.lvl || 0) * 0.35 + Math.max(0, Math.min(1, e.level)) * 0.65);
     fastcu.cancel(this.levelTask);
-    this.levelTask = fastcu.later(700, function () { self.cap.classList.remove("has-level"); self.lvl = 0; });
+    this.levelTask = fastcu.later(700, function () { self.glow(0); });
+  };
+  HUD.prototype.glow = function (level) {
+    this.lvl = level;
+    this.cap.style.setProperty("--lvl", level.toFixed(3));
   };
 
   HUD.prototype.on_command = function (e) {
-    var self = this;
-    fastcu.cancel(this.clearTask);
-    if (e.phase === "start") {
-      this.clearWords();
-      this.inCommand = true;
-      if (this.bubble && this.bubble.kind !== "question") this.closeBubble();      // a question stays until it is answered
-    } else {
-      this.inCommand = false;
-      if (e.stopped) { this.clearWords(); return; }
-      this.clearTask = fastcu.later(CAPTION_HOLD_MS, function () {
-        self.wordsEl.classList.add("fading");
-        self.clearTask = fastcu.later(330, function () { self.clearWords(); self.sync(); });
-      });
-    }
+    this.inCommand = e.phase === "start";
+    if (this.inCommand && this.bubble && this.bubble.kind !== "question") this.closeBubble();      // a question stays until it is answered
   };
 
-  HUD.prototype.on_word = function (e) {
-    // the person is speaking again: the line is theirs. A message that is still up gives way once it has had
-    // its minimum time (its second beat, the detail, is dropped; the tooltip keeps it)
-    if (this.msg && e.i === 0 && !this.msg.hurried) { this.msg.hurried = true; this.hurryMsg(MSG_MIN_MS); }
-    var w = this.words[e.i];
-    if (e.revised && w) { w.el.textContent = e.text; w.text = e.text; this.fitLine(); return; }
-    w = { i: e.i, text: e.text, el: text("span", "fc-w new", e.text) };
-    this.words[e.i] = w;
-    this.wordsEl.appendChild(w.el);
-    fastcu.later(700, function () { w.el.classList.remove("new"); });
-    this.fitLine();
-  };
-
-  // the caption is one line: when it is full the row slides left (the left edge fades out)
-  HUD.prototype.fitLine = function () {
-    var over = Math.max(0, Math.ceil(this.wordsEl.offsetWidth + 8 - this.line.clientWidth));
-    this.wordsEl.style.transform = over ? "translateX(" + (-over) + "px)" : "";
-    this.line.classList.toggle("overflow", over > 0 && !this.msg && !this.sticky);
-  };
-
-  HUD.prototype.clearWords = function () {
-    fastcu.cancel(this.clearTask);
-    this.wordsEl.innerHTML = "";
-    this.wordsEl.classList.remove("fading");
-    this.wordsEl.style.transform = "";
-    this.words = [];
-    this.line.classList.remove("overflow");
-  };
-
-  HUD.prototype.on_action = function (e) {
-    var self = this;
-    this.actions[e.id] = e;
-    this.orb.classList.remove("fire");
-    void this.orb.offsetWidth;             // restart the pulse
-    this.orb.classList.add("fire");
-    fastcu.cancel(this.fireTask);
-    this.fireTask = fastcu.later(540, function () { self.orb.classList.remove("fire"); });
-    if (this.agent) this.step(e.label);
-  };
-
+  // what it does is seen in the app it acts on; only "Show me", which does nothing, has to say what it would do
+  HUD.prototype.on_action = function (e) { this.actions[e.id] = e; };
   HUD.prototype.on_result = function (e) {
-    var a = this.actions[e.action] || {}, st = e.status;
+    var a = this.actions[e.action] || {};
     delete this.actions[e.action];
-    if (st === "done") return;                       // the computer shows it
-    if (st === "dry_run") { if (!this.agent && !a.rect) this.message(e.label); return; }     // (else the ring's label says it)
-    if (e.why === "you stopped it") return;          // the "Stopped" line says it
-    this.message(e.label, { tone: "warn", sub: e.why });
+    if (e.status === "dry_run" && !a.rect) this.openBubble({ kind: "answer", text: e.label });      // (else the ring's label says it)
   };
 
   HUD.prototype.on_confirm = function (e) { this.openCard(e); };
@@ -348,28 +254,6 @@
     this.card.answered = true;
     fastcu.later(160, function () { self.closeCard(); self.sync(); });
   };
-
-  // -- the reasoning model: its name in the tag, what it does now in the caption's place, one last line
-  HUD.prototype.on_agent = function (e) {
-    if (e.phase === "start") {
-      this.agent = { label: e.label };
-      this.step("Looking at the screen");
-      this.say(e.label + " works on it");
-    }
-    if (e.phase === "plan" && e.text) { this.step(e.text); this.say(e.text); }
-    if (e.phase === "end") {
-      this.agent = this.sticky = null;
-      if (e.status === "stopped" || this.bubble) return;       // "Stopped" is on the line already; or the bubble says it
-      this.message(AGENT_END[e.status], { tone: e.status === "failed" ? "warn" : "" });
-    }
-  };
-
-  HUD.prototype.step = function (s) {
-    this.sticky = { text: s };
-    if (!this.msg) this.renderMsg();
-  };
-
-  HUD.prototype.on_note = function (e) { this.message(e.text, { sub: e.sub }); };
 
   HUD.prototype.on_error = function (e) {
     var k = e.where + "|" + e.message, shell = /^ui:/.test(e.where);
@@ -418,92 +302,14 @@
     this.bubbleGone = fastcu.later(HIDE_MS, function () { w.classList.remove("closing"); self.reportLayout(); });
   };
 
-  // ------------------------------------------------------------------ the one-line message
-  HUD.prototype.message = function (s, opt) {
-    opt = opt || {};
-    var m = { text: s, sub: opt.sub || "", tone: opt.tone || "", ms: opt.ms || MSG_MS, key: opt.key || (s === "Stopped" ? "stopped" : ""),
-              title: opt.title || "" };
-    this.queue.push(m);
-    this.say(s + (m.sub ? ": " + m.sub : ""));
-    if (!this.msg) { this.nextMsg(); return; }
-    this.hurryMsg(MSG_MIN_MS + (this.msg.split ? MSG_BEAT_MS : 0));                       // someone is waiting: make room
-  };
-
-  // The message on the line ends as soon as it has been there for `least` ms (at once if it already has).
-  HUD.prototype.hurryMsg = function (least) {
-    var self = this, left = Math.max(0, least - (fastcu.now() - this.msg.since));
-    fastcu.cancel(this.msgTask);
-    this.msgTask = fastcu.later(left, function () { self.nextMsg(); self.sync(); });
-  };
-
-  HUD.prototype.findMsg = function (key) {
-    if (this.msg && this.msg.key === key) return this.msg;
-    for (var i = 0; i < this.queue.length; i++) if (this.queue[i].key === key) return this.queue[i];
-    return null;
-  };
-
-  HUD.prototype.nextMsg = function () {
-    var self = this;
-    fastcu.cancel(this.msgTask);
-    fastcu.cancel(this.beatTask);
-    var m = this.msg = this.queue.shift() || null;
-    if (m) m.since = fastcu.now();
-    this.renderMsg();
-    if (!m) return;
-    // a detail that does not fit beside the line gets the line's second beat to itself
-    if (m.split) this.beatTask = fastcu.later(MSG_BEAT_MS, function () { if (self.msg === m) { m.beat = 2; self.renderMsg(); } });
-    this.msgTask = fastcu.later(m.ms + (m.split ? MSG_BEAT_MS - 400 : 0), function () { self.nextMsg(); self.sync(); });
-  };
-
-  HUD.prototype.endMsg = function (silent) {
-    fastcu.cancel(this.msgTask);
-    fastcu.cancel(this.beatTask);
-    this.msg = null;
-    if (!silent) this.renderMsg();
-  };
-
-  HUD.prototype.renderMsg = function () {
-    var m = this.msg || this.sticky, n = this.msgEl;
-    if (!m) return;                        // keeps its last text while it fades out
-    var second = m.beat === 2 && !!m.sub;     // the second beat: the detail alone
-    n.textContent = "";
-    n.appendChild(text("span", "main" + (second ? " more" : ""), second ? cap(m.sub) : m.text));
-    if (m.sub && !second) n.appendChild(text("span", "sub", m.sub));
-    n.classList.toggle("step", !this.msg);
-    n.title = m.title || (m.text + (m.sub ? ": " + m.sub : ""));
-    if (m.sub && !second) {                  // beside the line only when all of it fits; else it follows (nextMsg)
-      m.split = n.scrollWidth > n.clientWidth + 1;
-      if (m.split) n.removeChild(n.lastChild);
-    }
-    n.classList.remove("swap");
-    void n.offsetWidth;
-    n.classList.add("swap");
-  };
-
   // ------------------------------------------------------------------ what is on screen now
   HUD.prototype.capWanted = function () {
-    return this.typing || this.state !== "idle" || !!this.msg || this.queue.length > 0 || !!this.card || !!this.sticky || this.inCommand;
+    return this.typing || !!this.card || this.inCommand || !/^(idle|stopped)$/.test(this.state);
   };
   HUD.prototype.wanted = function () { return !!this.bubble || this.capWanted(); };
 
   HUD.prototype.sync = function () {
-    var self = this, c = this.cap;
-    // the line
-    var line = (this.msg || this.sticky) ? "message" : this.words.length ? "caption" :
-      (this.shownState === "listening" ? "placeholder" : "caption");
-    if (c.getAttribute("data-line") !== line) c.setAttribute("data-line", line);
-    this.phEl.textContent = "Listening";
-    var now = this.msg || this.sticky;       // in text mode it is told in the empty box
-    this.input.placeholder = now ? now.text + (now.sub ? ": " + now.sub : "") : "Tell OpenDive what to do";
-    c.setAttribute("data-tone", this.msg ? this.msg.tone : "");
-    // the tag
-    var tag = this.agent ? this.agent.label : this.mode === "show" ? "Show me" : "";
-    if (tag) { this.tagEl.textContent = tag; this.tagEl.className = "fc-tag" + (this.agent ? " online" : ""); }
-    if (this.tagEl.hidden !== !tag) {
-      this.tagEl.hidden = !tag;
-      if (this.typing) this.growInput();       // the box has another width now
-    }
-    this.fitLine();
+    var self = this;
     // on screen or not
     var want = this.wanted(), capsule = this.capWanted() || !want;      // (when all of it goes, it goes together)
     this.root.setAttribute("data-capsule", String(capsule));
@@ -521,7 +327,6 @@
         self.hideTask = null;
         if (self.wanted()) return;
         self.shown = false;
-        self.clearWords();
         self.reportLayout();
       });
       this.reportLayout();                     // fading: the shell fades its material and shadow with the capsule

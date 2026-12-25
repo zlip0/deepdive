@@ -84,11 +84,12 @@ def plain(name: str) -> tuple:
 
 
 def find(commands: list[Command], name: str) -> Command | None:
-    """The command of this name: with its menus, or by its own name when only one has it."""
+    """The command of this name: with its menus, or by its own name when only one has it (it may be looked for in the wrong menu)."""
     want = plain(name)
     if not want:
         return None
     have = [(plain(" > ".join(c.path)), c) for c in commands]
     exact = [c for p, c in have if p == want]
-    ends = [c for p, c in have if p[-len(want):] == want] or [c for p, c in have if p[-1] == want[-1] and p[0] == want[0]]
+    ends = [c for p, c in have if p[-len(want):] == want] or [c for p, c in have if p[-1] == want[-1] and p[0] == want[0]] \
+        or [c for p, c in have if p[-1] == want[-1]]
     return exact[0] if exact else ends[0] if len(ends) == 1 else None

@@ -1,6 +1,6 @@
 """The interface's wire format: engine -> interface EVENTS and interface -> engine COMMANDS.
 
-Every message is a plain dict that can be JSON. The capsule (fastcu/ui/hud/) is driven only by events
+Every message is a plain dict that can be JSON. The page (fastcu/ui/hud/) is driven only by events
 (`window.fastcu.onEvent(e)`) and answers only with commands; the Mac shell (fastcu/ui/mac.py) carries both.
 
     {"v": 1, "type": "word", "t": 1.2, "i": 1, "text": "notes", "revised": false}        an event
@@ -8,7 +8,7 @@ Every message is a plain dict that can be JSON. The capsule (fastcu/ui/hud/) is 
 
 EVENTS (every event also has "v" and "t", seconds since the start):
 
-  hello          mode ("act" | "show": only says what it would do), voice (is there a microphone). The capsule resets
+  hello          mode ("act" | "show": only says what it would do), voice (is there a microphone). The page resets
   state          state (STATES), prev
   command        phase ("start" | "end"), utterance (end), stopped (end)
   word           i (place in the command), text, revised (it replaces what was in that place)
@@ -19,8 +19,8 @@ EVENTS (every event also has "v" and "t", seconds since the start):
   agent          the reasoning model works on it: phase ("start" | "plan" | "end"), label (its name), text (plan: what it does
                  now), status (end: AGENT_STATUSES, else null)
   reply          kind (REPLIES), text, sub: what OpenDive says, in a bubble of its own. An empty text takes the bubble away
-  typing         on: text mode. On: the capsule is a text box, and has the keyboard now (sent again to give it back)
-  note           text, sub: one short line on the capsule
+  typing         on: text mode. On: there is a text box, and it has the keyboard now (sent again to give it back)
+  note           text, sub: heard while it works; not shown
   level          level (0..1): the microphone, about 12 times a second while listening
   error          where, message
 
@@ -33,8 +33,8 @@ COMMANDS:
   draft                             text mode: the person began to write one
   leave                             text mode: the app in front gets the keyboard back
   confirm        id, answer         "yes" | "no"
-  layout         width, height, surfaces, visible, fading: for the shell, which fits its panel to what is drawn. surfaces:
-                 rounded shapes [x, y, w, h, radius] from the top left
+  layout         width, height, surfaces, visible, fading, touch: for the shell, which fits its panel to what is drawn. surfaces:
+                 rounded shapes [x, y, w, h, radius] from the top left. touch: there is something to click
 """
 from __future__ import annotations
 
@@ -79,7 +79,7 @@ COMMANDS: dict[str, dict[str, tuple]] = {
     "confirm": {"id": (int,), "answer": (str,)},
     "layout": {"width": _NUM, "height": _NUM},
 }
-CMD_OPTIONAL: dict[str, dict[str, tuple]] = {"layout": {"surfaces": (list,), "visible": (bool,), "fading": (bool,)}}
+CMD_OPTIONAL: dict[str, dict[str, tuple]] = {"layout": {"surfaces": (list,), "visible": (bool,), "fading": (bool,), "touch": (bool,)}}
 
 _ENUMS = {("state", "state"): STATES, ("hello", "mode"): MODES, ("action", "mode"): MODES, ("result", "status"): RESULTS,
           ("command", "phase"): ("start", "end"), ("confirm_result", "answer"): ("yes", "no"), ("reply", "kind"): REPLIES,

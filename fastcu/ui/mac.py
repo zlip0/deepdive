@@ -4,10 +4,10 @@ AppKit owns the main thread; the engine (fastcu.ui.engine.Engine) runs on a work
 a 20 ms timer drains into both pages; the pages' commands come back through a WKScriptMessageHandler named "fastcu".
 
   * The app has a menu-bar item: Start / Stop Listening, Start / Stop Text Mode, Settings, Quit. While nothing goes on, that is all there is.
-  * The capsule, the bubble and the card (hud/index.html) are in one borderless, NON-ACTIVATING panel at the bottom of the main
-    screen, as big as what the page says it shows ("layout"). It takes the keyboard only while a card is up (Return and Escape
+  * The orb (in text mode the text box), the bubble and the card (hud/index.html) are in one borderless, NON-ACTIVATING panel at the
+    top of the main screen, as big as what the page says it shows ("layout"). Clicks go through the orb; the rest can be clicked. It takes the keyboard only while a card is up (Return and Escape
     answer it) and while the person writes in text mode (KeyFocus). To give the keyboard back it is ordered out and in again; `resignKeyWindow` is never called directly.
-  * The system's frosted material is behind the transparent web view, masked to the shapes of the capsule and the card. That
+  * The system's frosted material is behind the transparent web view, masked to the shapes of the text box and the card. That
     needs WebKit's private key `drawsBackground`; without it the page draws a solid material and there is no ring.
   * The ring (hud/ring.html) is in a click-through window as big as the screen the target is on.
 
@@ -35,11 +35,11 @@ from ..settings import SHORTCUT, TEXT_SHORTCUT
 from . import events as E
 
 HUD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hud")
-PANEL_W, PANEL_H, BOTTOM = 484, 80, 16           # points: the 460 x 52 capsule + 12 each side, 14 above and below; the height
-                                                  # follows the page ("layout": the card grows it upwards)
+PAD = 18.0                                        # hud.css: the room around what is drawn, for the glow and the shadows
+PANEL_W, PANEL_H = 26 + 2 * PAD, 26 + 2 * PAD     # points: the orb; the size follows the page ("layout": it grows downwards)
+TOP = 10.0                                        # so much of that room lies over the menu bar: the orb is 8 points below it
 OPAQUE_RADIUS = 26.0                              # opaque mode: the window is the capsule (its height / 2)
 EVENT_NOT_HANDLED = -9874                         # eventNotHandledErr: let the next handler see the event
-PAGE_BOTTOM_PAD = 14.0                            # hud.css: #fastcu-hud { padding-bottom: 14px }, room for the shadows
 STATUS_SYMBOL = "waveform.circle"                  # the menu-bar item when the bird's picture is missing
 HOLD_DELAY_S = 0.15                               # held this long with no other key: a hold, not a shortcut
 HOLD_TAIL_S = 0.15                                # the microphone stays open this long after the keys are let go
@@ -52,6 +52,7 @@ SHORTCUT_DEBOUNCE_S = 0.3
 TICK_FAST_S, TICK_SLOW_S, TICK_REST_AFTER_S = 0.02, 0.25, 2.0   # the drain timer (Shell.set_tick)
 PANEL_FADE_IN_S, PANEL_FADE_OUT_S = 0.18, 0.22     # the panel's own fade (the material and the page), with the capsule's
 FOCUS_CHECK_S = 0.25                              # after a click into the panel: give the keyboard back?
+ASIDE_S = 0.05                       # how long the window server gets to let clicks through the panel, or to deliver one
 
 # AppKit constants (numeric, so that this module imports without AppKit)
 NS_ACCESSORY = 1                                  # NSApplicationActivationPolicyAccessory
@@ -594,25 +595,18 @@ def place_ring(rect_ax, screens_appkit: list, primary_h: float):
     return i, [float(x - sx), float(y - sy), float(w), float(h)]
 
 
-def panel_origin(visible_frame, panel_w: float, bottom: float = BOTTOM):
-    """Bottom centre of a screen's visible frame (AppKit coordinates)."""
+def panel_frame(visible_frame, page_w: float, page_h: float) -> tuple:
+    """(x, y, w, h) of the panel for a page this large: top centre of a screen's visible frame (AppKit coordinates)."""
     x, y, w, h = visible_frame
-    return x + (w - panel_w) / 2, y + bottom
+    pw, ph = max(PANEL_W, float(page_w) + 2 * PAD), max(PANEL_H, float(page_h) + 2 * PAD)
+    return x + (w - pw) / 2, y + h + TOP - ph, pw, ph
 
 
-def mask_rects(width: float, height: float, surfaces: list, panel_w: float, bottom_pad: float = PAGE_BOTTOM_PAD):
-    """The page's rounded shapes ([x, y, w, h, r] from the HUD root's top-left; the root is centred
-    horizontally and sits `bottom_pad` above the web view's bottom edge) as rectangles of the material's
-    mask image (bottom-left origin, not flipped): [(x, y, w, h, r)]."""
+def mask_rects(width: float, surfaces: list, panel_w: float, panel_h: float):
+    """The page's rounded shapes ([x, y, w, h, r] from the HUD root's top-left; the root is centred horizontally and sits PAD
+    below the panel's top edge) as rectangles of the material's mask image (bottom-left origin, not flipped): [(x, y, w, h, r)]."""
     off_x = (panel_w - float(width)) / 2
-    out = []
-    for x, y, w, h, r in surfaces:
-        out.append((off_x + float(x), bottom_pad + float(height) - (float(y) + float(h)), float(w), float(h), float(r)))
-    return out
-
-
-def panel_height(page_height: float) -> float:
-    return max(float(PANEL_H), float(page_height) + 2 * PAGE_BOTTOM_PAD)
+    return [(off_x + float(x), panel_h - PAD - float(y) - float(h), float(w), float(h), float(r)) for x, y, w, h, r in surfaces]
 
 
 # ---------------------------------------------------------------- Objective-C classes (defined once)
@@ -739,6 +733,12 @@ def objc_classes() -> dict:
         def leavePanel_(self, obj):
             _guard(self.shell.leave_panel)
 
+        def stepAside_(self, obj):
+            _guard(self.shell.step_aside)
+
+        def comeBack_(self, obj):
+            _guard(self.shell.come_back)
+
         def menuNeedsUpdate_(self, menu):
             _guard(self.shell.update_menu)
 
@@ -790,6 +790,8 @@ class Shell:
         self.notices: list = []                # the shell's own error events, shown again after every hello
         self.panel_key = threading.Event()     # mirrors "the panel is the key window" for the engine thread
         self._left = threading.Event()
+        self.touch, self.room = False, (0.0, 0.0, 1440.0, 875.0)       # is there something to click in the panel; the screen it is on
+        self._moved, self.aside, self._points = threading.Event(), False, []      # clicks go through the panel, for one of fastcu's own
         self._down = False
         self.front_before_key = None           # NSRunningApplication frontmost when the panel last became key
 
@@ -817,8 +819,8 @@ class Shell:
 
         # the HUD panel (created first: its web view decides whether this Mac gets the transparent look)
         vf = AppKit.NSScreen.mainScreen().visibleFrame()
-        x, y = panel_origin((vf.origin.x, vf.origin.y, vf.size.width, vf.size.height), PANEL_W)
-        x += OFFSCREEN_DX
+        self.room = (vf.origin.x + OFFSCREEN_DX, vf.origin.y, vf.size.width, vf.size.height)
+        x, y, _, _ = panel_frame(self.room, 0, 0)
         panel = C["Panel"].alloc().initWithContentRect_styleMask_backing_defer_(
             AppKit.NSMakeRect(x, y, PANEL_W, PANEL_H), STYLE_BORDERLESS | STYLE_NONACTIVATING, BACKING_BUFFERED, False)
         panel.shell = self
@@ -834,6 +836,7 @@ class Shell:
         panel.setHasShadow_(False)                 # the page draws the shadows: macOS keeps a window's shadow as it was
                                                    # when last asked, a second outline behind anything that moves
         panel.setMovableByWindowBackground_(False)
+        panel.setIgnoresMouseEvents_(True)         # the orb blocks nothing; `fit` says when there is something to click
         content = AppKit.NSView.alloc().initWithFrame_(AppKit.NSMakeRect(0, 0, PANEL_W, PANEL_H))
         effect = AppKit.NSVisualEffectView.alloc().initWithFrame_(content.bounds())
         effect.setMaterial_(MATERIAL_POPOVER)
@@ -1548,6 +1551,39 @@ class Shell:
         self._do_focus(self.focus.leave())
         self._left.set()
 
+    def make_way(self, points: list) -> bool:
+        """GatedOps.before_mouse, on the ENGINE thread: the panel is above every window and is not in the picture the model
+        sees, so a click on what lies under it would land on the panel. For that moment clicks go through it (taken off the
+        screen instead, the browser under it passed over the click). Was it there?"""
+        if not self.visible or self._down or not points or not self.touch:
+            return False
+        self._points = points
+        self._moved.clear()
+        self.handler.performSelectorOnMainThread_withObject_waitUntilDone_("stepAside:", None, False)
+        self._moved.wait(0.5)
+        if self.aside:
+            time.sleep(ASIDE_S)                    # the window server knows it too
+        return self.aside
+
+    def way_done(self) -> None:
+        """GatedOps.after_mouse: the click has arrived, the panel can be clicked again."""
+        time.sleep(ASIDE_S)
+        self.handler.performSelectorOnMainThread_withObject_waitUntilDone_("comeBack:", None, False)
+
+    def step_aside(self) -> None:
+        try:
+            f, screen = self.panel.frame(), self.AppKit.NSScreen.screens()[0].frame()
+            x, y, w, h = appkit_to_ax((f.origin.x, f.origin.y, f.size.width, f.size.height), screen.size.height)
+            if any(x <= px <= x + w and y <= py <= y + h for px, py in self._points):
+                self.aside = True
+                self.panel.setIgnoresMouseEvents_(True)
+        finally:
+            self._moved.set()
+
+    def come_back(self) -> None:
+        self.aside = False
+        self.panel.setIgnoresMouseEvents_(not self.touch)
+
     def after_click(self) -> None:
         self.focus.mouse_up()
         self.handler.performSelector_withObject_afterDelay_("focusCheck:", None, FOCUS_CHECK_S)
@@ -1633,7 +1669,7 @@ class Shell:
         self.engine.command(c)
 
     def fit(self, c: dict):
-        """Resize the panel to the page (bottom edge fixed) and mask the material to the page's shapes."""
+        """Resize the panel to the page (top edge fixed) and mask the material to the page's shapes."""
         AppKit = self.AppKit
         dlog(f"page layout visible={c.get('visible')} {c.get('width')}x{c.get('height')}")
         if c.get("visible") is False:              # the page shows nothing (not listening): nothing on screen
@@ -1644,17 +1680,18 @@ class Shell:
             return
         if self.visible:                           # fading out with the page, or back in if it came back first
             self.fade_panel(0.0 if c.get("fading") else 1.0)
-        h = panel_height(c["height"])
-        f = self.panel.frame()
-        if abs(f.size.height - h) > 0.5:
-            self.panel.setFrame_display_(AppKit.NSMakeRect(f.origin.x, f.origin.y, f.size.width, h), True)
+        self.touch = c.get("touch") is True
+        if not self.aside:
+            self.panel.setIgnoresMouseEvents_(not self.touch)
+        f, (x, y, W, h) = self.panel.frame(), panel_frame(self.room, c["width"], c["height"])
+        if abs(f.size.height - h) > 0.5 or abs(f.size.width - W) > 0.5:
+            self.panel.setFrame_display_(AppKit.NSMakeRect(x, y, W, h), True)
         if self.opaque:
             self.panel.invalidateShadow()
             if c.get("visible"):
                 self.show_panel(True)
             return
-        W = self.panel.frame().size.width
-        rects = mask_rects(c["width"], c["height"], c.get("surfaces") or [], W)
+        rects = mask_rects(c["width"], c.get("surfaces") or [], W, h)
 
         def draw(rect):
             AppKit.NSColor.blackColor().set()
@@ -1700,6 +1737,7 @@ class Shell:
     def run(self):
         app = self.build()
         self.engine.ops.before_keys = self.keys_leave_panel
+        self.engine.ops.before_mouse, self.engine.ops.after_mouse = self.make_way, self.way_done
         # Ctrl-C in the terminal: Python runs this at the next timer tick (main thread), then quits cleanly
         signal.signal(signal.SIGINT, lambda *a: self.quit())
         signal.signal(signal.SIGTERM, lambda *a: self.quit())     # kill

@@ -218,15 +218,23 @@ class StopGate:
             raise Stopped(self.why or "stop")
 
 
+def _points(args) -> list:
+    """Where on the screen these arguments of a mouse action are: a drag has two places, a scroll may have none."""
+    ends = args[:2] if args and isinstance(args[0], (tuple, list)) else [args[:2]]
+    return [tuple(map(float, p)) for p in ends if len(p) == 2 and None not in p]
+
+
 class GatedOps:
     """MacOps behind the gate: every call that does something checks it first; reading passes through. Typing is cut into
     pieces so that a stop lands between two of them."""
 
     ACTING = ("set_attr", "activate", "run", "click", "mouse_click", "mouse_move", "drag", "scroll_by", "key", "press_command")
+    MOUSE = ("click", "mouse_click", "drag", "scroll_by")
 
     def __init__(self, ops, gate: StopGate, text_units: int = 20):
         self._ops, self._gate, self.text_units = ops, gate, text_units
         self.before_keys = None                  # the Mac shell: give the keyboard back to the front app first
+        self.before_mouse = self.after_mouse = None      # and take its own window away from under the mouse, and back
 
     def __getattr__(self, name):
         fn = getattr(self._ops, name)
@@ -238,7 +246,14 @@ class GatedOps:
             if name == "key":
                 self._keys()
                 self._gate.check()               # (that can take a moment)
-            return fn(*a, **k)
+            aside = name in GatedOps.MOUSE and self.before_mouse is not None and self.before_mouse(_points(a))
+            try:
+                if aside:
+                    self._gate.check()
+                return fn(*a, **k)
+            finally:
+                if aside:
+                    self.after_mouse()
         return gated
 
     def _keys(self) -> None:
