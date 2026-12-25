@@ -1,4 +1,4 @@
-"""The orb, the text box, the bubble, the card, the ring and Settings, run in the web view the app uses (page_host.py). Time is the test's own
+"""The orb, the text box, the bubble, the card and Settings, run in the web view the app uses (page_host.py). Time is the test's own
 (fastcu.tick), so nothing waits. Only on a Mac."""
 import json
 import os
@@ -101,12 +101,20 @@ CHECKS = {
         [[{"v": 1, "cmd": "stop"}], "", False]),
     # -- the orb and the bubble
     "nothing at rest": ("hud", HELLO + "return [up(), bubble(), sent[0].cmd];", [False, None, "ready"]),
-    "a small orb without a word, which clicks go through": (
+    "an orb without a word, which clicks go through": (
         "hud", HELLO + LISTEN + START + words("open notes") + "var o = $('.fc-orb'); return [up(), o.offsetWidth, $('.fc-hud').textContent.trim(), layout().touch, layout().surfaces];",
-        [True, 26, "", False, []]),
+        [True, 44, "", False, []]),
     "it glows with the sound, and is still without": (
         "hud", HELLO + LISTEN + "var a = lvl();" + ev("level", level=0.9) + "var b = lvl(); " + ev("level", level=0.1) + "var c = lvl(); go(800); return [a, b > 0.5, c < b, lvl()];",
         [0, True, True, 0]),
+    "the orb is drawn, and moves only while it is on screen": (
+        "hud", HELLO + "var o = fastcu.hud.orb, a = o.on;" + LISTEN + "var b = o.on, c = $('.fc-orb canvas'), w = [c.offsetWidth, c.offsetLeft, c.offsetTop];" + ev("typing", on=True) + "var d = o.on;"
+        + ev("typing", on=False) + "var e = o.on;" + IDLE + "go(400); return [has('.fc-orb', 'live'), a, b, d, e, o.on, w];", [True, False, True, False, True, False, [100, -28, -28]]),
+    "a room's hum leaves the orb calm; a burst of sound swells it and sends one ripple": (
+        "hud", HELLO + LISTEN + "var o = fastcu.hud.orb; function run(x, n) { o.level(x); for (var i = 0; i < n; i++) o.step(16); }"
+        "function waves() { return o.ripples.filter(function (r) { return r < 1; }).length; }"
+        "run(0.1, 60); var a = [o.now, waves()], f = o.flow; run(0.7, 20); var b = [o.now > 0.9, waves(), o.flow - f > 0.8]; run(0, 200); return [a, b, o.now, waves()];",
+        [[0, 0], [True, 1, True], 0, 0]),
     "it goes when it is over": ("hud", HELLO + LISTEN + START + words("open notes") + END + IDLE + "go(400); return [up(), bubble()];", [False, None]),
     "an answer stays to be read, then goes": (
         "hud", HELLO + ANSWER + "var a = bubble(); go(3000); var b = bubble(); go(1500); return [a, b, bubble(), up()];",
@@ -141,12 +149,16 @@ CHECKS = {
     "the shell hears the size": (
         "hud", TEXT + "var a = layout(); sent.length = 0;" + ev("typing", on=False) + IDLE + "go(1000);"
         "var b = sent[sent.length - 1]; return [a.cmd, a.visible, a.surfaces.length, a.height > 20, b.visible];", ["layout", True, 1, True, False]),
-    "the ring's page starts": ("ring", HELLO + ev("action", id=1, kind="click", label="Click: Back", rect=[10, 10, 50, 20], mode="show")
-                               + "return typeof fastcu.onEvent;", "function"),
+    "a click draws nothing on the screen": (
+        "hud", HELLO + ev("action", id=1, kind="click", label="Click: Back", rect=[10, 10, 50, 20], mode="act")
+        + ev("result", action=1, status="done", label="Clicked Back", why="") + "return [up(), bubble()];", [False, None]),
+    "show me says what it would do, also for a click": (
+        "hud", HELLO + ev("action", id=1, kind="click", label="Click: Back", rect=[10, 10, 50, 20], mode="show")
+        + ev("result", action=1, status="dry_run", label="Would click Back", why="") + "return bubble();", "Would click Back"),
     # -- Settings
-    "three tabs and what is missing": (
+    "two tabs and what is missing": (
         "settings", state() + "return [[].map.call(document.querySelectorAll('[data-pane]'), function (n) { return n.textContent; }),"
-        " $('.sidebar-foot').textContent];", [["Models", "Accounts", "Shortcuts"], "No key yet: Scribe, Vercel"]),
+        " $('.sidebar-foot').textContent];", [["Models", "Accounts"], "No key yet: Scribe, Vercel"]),
     "all keys there": ("settings", state(("elevenlabs", "vercel")) + "return $('.sidebar-foot').textContent;",
                        "Online: Scribe, Vercel"),
     "switching it off, and how much it thinks": (
@@ -161,16 +173,11 @@ CHECKS = {
         "settings", state(pane="accounts") + "click('[data-add=vercel]'); var f = $('#key-vercel'); f.value = ' sk-typed ';"
         "f.dispatchEvent(new Event('input', { bubbles: true })); click('[data-save=vercel]'); return [f.type, cmds()];",
         ["password", [{"cmd": "save_key", "account": "vercel", "value": "sk-typed"}]]),
-    "recording a shortcut": (
-        "settings", state(pane="shortcuts") + "click('[data-record]'); function k(o) { document.dispatchEvent(new KeyboardEvent('keydown', o)); }"
-        "k({ key: 'l', code: 'KeyL' }); k({ key: 'l', code: 'KeyL', metaKey: true, shiftKey: true }); click('[data-switch=\"ui.hold\"]'); return cmds();",
-        [{"cmd": "recording", "on": True}, {"cmd": "recording", "on": False}, {"cmd": "set", "key": "ui.shortcut", "value": "cmd-shift-l"},
-         {"cmd": "set", "key": "ui.hold", "value": "none"}]),
     "each sheet says what is sent": (
         "settings", state() + "return ['speech', 'reasoning'].map(function (s) { click('[data-sheet=' + s + ']');"
         "var t = $('.sheet-note').textContent; click('[data-sheet-done]'); return / (go|goes) to /.test(t); });", [True] * 2),
 }
-FILES = {"hud": ("hud/index.html", HUD_START, HUD_HELP), "ring": ("hud/ring.html", HUD_START, ""), "settings": ("settings/index.html", SET_START, SET_HELP)}
+FILES = {"hud": ("hud/index.html", HUD_START, HUD_HELP), "settings": ("settings/index.html", SET_START, SET_HELP)}
 
 
 def host(checks):

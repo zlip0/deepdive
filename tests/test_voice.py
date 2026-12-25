@@ -260,28 +260,6 @@ def test_a_headset_microphone_is_passed_over_for_the_computers_own():
     assert V.pick_input([], None) == (None, "") and V.pick_input(devs, 9) == (None, "")
 
 
-def test_a_hold_ends_only_when_the_microphone_closes_not_at_a_pause():
-    class Rec:
-        def start(self): pass
-        def feed(self, c): return [[("open", 0.95), ("notes", 0.95)]]
-        def finish(self): return [("open", 0.95), ("notes", 0.95)]
-    loud, quiet = np.full(V.STEP, 0.1, np.float32), np.zeros(V.STEP, np.float32)
-    li = V.Listener(Rec(), eos_ms=160)
-    li.begin()                                             # the hold keys: starts on the first block, even a quiet one
-    heard = li.push(quiet) + li.push(loud)
-    for _ in range(10):                                    # a long pause inside the hold: no end
-        heard += li.push(quiet)
-    assert li.active and [h.kind for h in heard].count(V.END) == 0
-    heard += li.close()                                    # let go: the last word and the end
-    assert [h.text for h in heard if h.kind == V.WORD] == ["open", "notes"] and heard[-1].kind == V.END
-    assert not li.held and not li.forced
-    li2 = V.Listener(Rec(), eos_ms=160)                    # without the hold keys a pause ends the command
-    heard = li2.push(loud)
-    for _ in range(4):
-        heard += li2.push(quiet)
-    assert heard[-1].kind == V.END and not li2.active
-
-
 def test_the_final_reading_is_said_before_the_end_when_it_differs():
     loud = np.full(V.STEP * 6, 0.1, np.float32)
     script = hyps("book:0.95 x:0.1", "book:0.95 granola:0.95 x:0.1", "open:0.95 granola:0.95 now:0.95")

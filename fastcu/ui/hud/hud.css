@@ -1,4 +1,4 @@
-/* The orb, the text box, the bubble, the card and the target ring. No external fonts, images or libraries.
+/* The orb, the text box, the bubble and the card. No external fonts, images or libraries.
    To stand out on any backdrop, the material is a tone away from the page (light: a light grey; dark: a lifted charcoal), with
    a hairline edge, a light rim and a deep shadow. On the Mac the system's frosted material is behind the text box and the card,
    and the page draws the rest. */
@@ -30,7 +30,7 @@
   --spring: cubic-bezier(0.3, 1.36, 0.5, 1);
   --box-w: 320px;                        /* the text box */
   --box-h: 38px;
-  --orb: 26px;
+  --orb: 44px;
   color-scheme: light dark;
 }
 
@@ -60,9 +60,8 @@
 }
 
 /* The Mac pages (their CSP allows no inline style, so their page rules are here).
-   index.html: a transparent panel; the orb sits at its top edge, the card and the bubble open below it.
-   ring.html: the size of a screen, click-through (the window ignores the mouse), transparent. */
-html.fc-native, html.fc-native body, html.fc-ringpage, html.fc-ringpage body {
+   index.html: a transparent panel; the orb sits at its top edge, the card and the bubble open below it. */
+html.fc-native, html.fc-native body {
   margin: 0;
   height: 100%;
   background: transparent;
@@ -70,7 +69,6 @@ html.fc-native, html.fc-native body, html.fc-ringpage, html.fc-ringpage body {
 }
 html.fc-native body { display: flex; align-items: flex-start; justify-content: center; }
 html.fc-native #fastcu-hud { padding: 18px 0 0; }        /* room for the glow */
-html.fc-ringpage, html.fc-ringpage body { width: 100%; }
 
 /* ------------------------------------------------------------------ the stack: the orb, and below it the card and the bubble */
 
@@ -121,13 +119,13 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 .fc-opaque .fc-card-wrap, .fc-opaque .fc-bubble-wrap { padding: 0; }
 .fc-opaque.fc-native .fc-bubble.fc-surface { width: 100%; border-radius: 0; background: transparent; box-shadow: 0 0.5px 0 var(--separator); }
 .fc-opaque .fc-card { border-radius: 0; box-shadow: 0 0.5px 0 var(--separator); }
-.fc-opaque .fc-ring-layer { display: none; }
 
 /* ------------------------------------------------------------------ the orb, or in text mode the text box */
 
 .fc-cap {
   --lvl: 0;                              /* the sound it hears, 0..1 */
   position: relative;
+  padding: 10px;                         /* the orb's own room, besides the panel's, for its glow */
   opacity: 0;
   transform: translateY(-8px) scale(0.9);
   transition: opacity 220ms var(--ease), transform 420ms var(--spring);
@@ -135,7 +133,8 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 }
 .fc-hud[data-visible="true"][data-capsule="true"] .fc-cap { opacity: 1; transform: none; pointer-events: auto; }
 
-/* still and soft while it is quiet; sound makes it brighter and lets it glow */
+/* orb.js draws it (.live), into a canvas that reaches over that room and the panel's margin (28). Without WebGL it is this: still and soft while it is
+   quiet; sound makes it brighter and lets it glow */
 .fc-orb {
   width: var(--orb);
   height: var(--orb);
@@ -147,6 +146,10 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
   transform: scale(calc(1 + var(--lvl) * 0.12));
   transition: box-shadow 110ms linear, filter 110ms linear, transform 110ms linear;
 }
+.fc-orb canvas { display: none; }
+.fc-orb.live { position: relative; background: none; box-shadow: none; filter: none; transform: none; }
+.fc-orb.live canvas { display: block; position: absolute; left: -28px; top: -28px; width: calc(100% + 56px); height: calc(100% + 56px); pointer-events: none; }
+.fc-card, .fc-bubble { position: relative; }     /* over the orb's glow */
 .fc-input, .fc-stop { display: none; }
 
 /* ---- text mode: a small text box, and Stop always there */
@@ -275,54 +278,9 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 .fc-card button.pressed, .fc-card button:not(:disabled):active { transform: scale(0.95); filter: brightness(0.94); }
 .fc-card button:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
 
-/* ------------------------------------------------------------------ the ring (on the screen, at the target) */
-
-.fc-ring-layer { position: absolute; inset: 0; pointer-events: none; overflow: hidden; font-family: var(--font); -webkit-font-smoothing: antialiased; }
-.fc-ring {
-  position: absolute;
-  border-radius: 12px;
-  box-shadow: 0 0 0 2.5px var(--accent), 0 0 0 6px var(--accent-soft), 0 0 24px 4px var(--accent-soft), inset 0 0 0 1px rgba(255, 255, 255, 0.5);
-  opacity: 0;
-  transform: scale(1.18);
-  transition: opacity 130ms ease-out, transform 320ms var(--spring);
-}
-.fc-ring::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: 0 0 0 2px var(--accent-line);
-  opacity: 0;
-}
-.fc-ring.on { opacity: 1; transform: none; }
-.fc-ring.on::after { animation: fc-ring-out 520ms cubic-bezier(0.16, 0.8, 0.3, 1) 40ms 1 both; }
-.fc-ring.off { opacity: 0; transform: scale(1.03); transition: opacity 220ms ease-out, transform 220ms ease-out; }
-@keyframes fc-ring-out {
-  from { opacity: 0.75; box-shadow: 0 0 0 2px var(--accent-line); }
-  to { opacity: 0; box-shadow: 0 0 0 20px var(--accent-line); }
-}
-.fc-ring-label {
-  position: absolute;
-  white-space: nowrap;
-  font-size: 13.5px;
-  line-height: 18px;
-  font-weight: 600;
-  padding: 6px 12px;
-  border-radius: 15px;
-  color: var(--label);
-  background: var(--sheen), var(--glass);
-  -webkit-backdrop-filter: blur(22px) saturate(200%);
-  backdrop-filter: blur(22px) saturate(200%);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18), inset 0 0 0 1px var(--rim);
-  opacity: 0;
-  transform: translateY(-3px);
-  transition: opacity 180ms var(--ease), transform 180ms var(--ease);
-}
-.fc-ring-label.on { opacity: 1; transform: none; }
-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: 1ms !important; }
-  .fc-cap, .fc-ring, .fc-ring.off, .fc-card-wrap.closing .fc-card, .fc-bubble-wrap.closing .fc-bubble { transform: none; }
+  .fc-cap, .fc-card-wrap.closing .fc-card, .fc-bubble-wrap.closing .fc-bubble { transform: none; }
 }
 
 .fc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

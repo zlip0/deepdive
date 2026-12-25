@@ -16,7 +16,7 @@ import time
 
 from ..live import hands as H
 from ..live.macos import utf16_chunks
-from ..live.speech import ANSWER, END, FORGET, KEEP, STOP, TYPED, WORD, WordEvent
+from ..live.speech import ANSWER, END, KEEP, STOP, TYPED, WORD, WordEvent
 from . import events as E
 from . import labels as L
 
@@ -37,7 +37,8 @@ class Translator:
         self.n_action = self.n_confirm = 0
         self.action: dict | None = None          # the one that runs now
         self.pending_confirm: int | None = None
-        self.stopping = False                    # Engine.stop: shown at once, until the session drops the command
+        self.stopping = False                    # Engine.stop: shown at once, until the session has dropped the command
+        self.dropped = False                     # the session got to the stop: the command's end is the end of it
         self.on_stop_record = None               # Engine: called when the session has dropped the command
 
     # -- output
@@ -170,9 +171,8 @@ class Translator:
     def _on_stop(self, rec) -> None:
         self.confirming = self.acting = self.thinking = False
         self.pending_confirm, self.agent, self.action = None, "", None
-        self.stopping = True
+        self.stopping = self.dropped = True
         self._state()
-        self.stopping = False
         if self.on_stop_record is not None:
             self.on_stop_record()
 
@@ -182,6 +182,8 @@ class Translator:
             self.emit("command", phase="end", utterance=rec.get("utterance") or "", stopped=stopped)
         self.in_command = self.acting = self.confirming = self.thinking = False
         self.agent, self.action = "", None
+        if self.dropped:                         # (not sooner: the orb would come back for a moment)
+            self.stopping = self.dropped = False
 
 
 SETTLE_S = 0.05                                  # after a request was typed: the app in front has the keyboard again
@@ -297,11 +299,9 @@ class Engine:
         self.thread: threading.Thread | None = None
         self._voice_thread: threading.Thread | None = None
         self._utterance_open = False
-        self._drain = None                       # set while a listen(False, flush=True) lets the last words through
         self._vlock = threading.Lock()           # listening on / off against the voice thread's own end
         self._voice_running = False              # the voice thread is there (it reopens the microphone itself)
-        self._primed = False                     # prime(): the microphone is open ahead of listening
-        self._held = False                       # the listening that is on came from the hold keys
+        self._stops = 0                          # what the microphone heard before the last stop counts for nothing
         self.closed = False
         self.listen_at_start = False
         self.tr.voice = voice is not None
@@ -330,7 +330,10 @@ class Engine:
         elif name == "stop":
             self.stop("stop")
         elif name == "listen":
-            self.listen(c["on"])
+            if c["on"]:
+                self.listen(True)
+            else:                                # Stop Listening is the end of it all, also of what is being done
+                self.stop("stop listening")
         elif name == "say":
             if self.tr.texting and c["text"].strip():
                 self.inbox.put(WordEvent(TYPED, c["text"].strip()))
@@ -346,8 +349,9 @@ class Engine:
         stays = self.tr.texting and not end
         self.gate.close(why)
         self.tr.stop_requested()
+        self._stops += 1
         if self.tr.listening:
-            self.listen(False)
+            self.listen(False, half=False)
         if not stays:
             self.tr.set_texting(False)
         self.inbox.put(WordEvent(STOP, KEEP if stays else ""))
@@ -356,15 +360,11 @@ class Engine:
         """Text mode: the microphone goes off, and requests are typed into the capsule. What was asked and done stays known, also
         when listening is switched on instead. Only stop() ends it."""
         if self.tr.listening:
-            self.listen(False, forget=False)
+            self.listen(False)
         self.tr.set_texting(True)
 
-    def listen(self, on: bool, flush: bool = False, tail_s: float = 0.0, held: bool = False, forget: bool = True) -> None:
-        """Listening on / off. `flush` (with `on` False; the hold key was let go): the command ends here, so the
-        microphone closes after `tail_s`, the words the recogniser still holds are let through, the command
-        ends and only then listening goes off. A plain listen(False) drops what was still held. `held` (with
-        `on`; the hold keys): the speaker is talking NOW, so the recogniser starts on the first block of audio
-        instead of waiting for the level detector to find speech."""
+    def listen(self, on: bool, half: bool = True) -> None:
+        """The microphone on / off. Off, `half`: a sentence that was begun ends here and is acted on (else it is dropped)."""
         why = self.screen_off() if on and self.screen_off is not None else ""
         if why:                                  # nothing could be done anyway (fastcu.live.macos.ScreenLocked)
             self.tr.problem("I can't listen now.", why[:1].upper() + why[1:] + ".")
@@ -375,71 +375,25 @@ class Engine:
             return
         audio = self.voice.audio
         with self._vlock:
-            if (not on and flush and self.tr.listening
-                    and self._voice_running):
-                self._drain = token = object()
-
-                def end():
-                    with self._vlock:
-                        if self._drain is token:     # not listening again meanwhile, not stopped another way
-                            audio.close()            # the voice loop ends: held words, `end`, then listening off
-                if tail_s > 0:
-                    t = threading.Timer(tail_s, end)
-                    t.daemon = True
-                    t.start()
-                else:
-                    audio.close()
-                return
-            self._drain = None
-            self._primed = False
             if not on and self._utterance_open:
-                self.inbox.put(WordEvent(END))
+                if half:
+                    self.inbox.put(WordEvent(END))
                 self._utterance_open = False
             self.tr.set_listening(on)
             if on:
                 self.tr.set_texting(False)
-            if not on and not flush and forget:      # (the hold keys go up after each command: that is no end)
-                self.inbox.put(WordEvent(FORGET))
             if not on:
                 # the microphone is closed while not listening (macOS's orange indicator goes away); the voice
                 # thread ends within a block or two, and the next listen opens it again
                 audio.close()
                 return
-            self._held = bool(held)
-            self.session.held_listen = self._held   # the release ends the command: no pause is held open
-            listener = self.voice.listener       # held: starts at once, ends at the release; else: at a pause
-            (listener.begin if held else listener.unhold)()
             if not self._voice_running:
                 # (a voice thread that is still closing the microphone sees `listening` at its end and opens
-                # it again itself: a hold that follows a release at once is never lost, and nothing waits here)
+                # it again itself: nothing waits here)
                 audio.closed = False
                 self._voice_running = True
                 self._voice_thread = threading.Thread(target=self._voice_main, name="fastcu-voice", daemon=True)
                 self._voice_thread.start()
-
-    def prime(self) -> None:
-        """Open the microphone ahead of listening (the hold keys just went down; whether it is a hold or a
-        shortcut is known a moment later). Nothing heard is passed on until listen(True), and unprime() closes
-        the microphone again if it was a shortcut. The time the microphone takes to open (about 0.2 s) then
-        runs during the hold's short wait instead of after it, and the listener's lead-in keeps what was said
-        meanwhile."""
-        if self.voice is None or self.closed or (self.screen_off is not None and self.screen_off()):
-            return
-        audio = self.voice.audio
-        with self._vlock:
-            if self.tr.listening or self._voice_running:
-                return
-            audio.closed = False
-            self._primed = self._voice_running = True
-            self._voice_thread = threading.Thread(target=self._voice_main, name="fastcu-voice", daemon=True)
-            self._voice_thread.start()
-
-    def unprime(self) -> None:
-        """It was not a hold: the microphone opened by prime() closes, and what it heard is dropped."""
-        with self._vlock:
-            if self._primed and not self.tr.listening:
-                self.voice.audio.close()
-            self._primed = False
 
     def _voice_main(self) -> None:
         """The voice thread: one pass per opening of the microphone, again while listening is (back) on."""
@@ -448,32 +402,24 @@ class Engine:
             while True:
                 self._voice_loop()
                 with self._vlock:
-                    if self._drain is not None and not self.closed:  # listen(False, flush=True): the command is over
-                        self._drain = None
-                        if self._utterance_open:
-                            self.inbox.put(WordEvent(END))
-                            self._utterance_open = False
-                        self.tr.set_listening(False)
                     again = self.tr.listening and not self.closed and audio.closed
                     if not again:
                         self._voice_running = False
                         return
                     audio.closed = False                             # listening came back while it was closing
-                    if self._held:
-                        # ... as a hold: the close of the last opening (Listener.close) has just cleared the
-                        # hold this listen(True, held=True) had set, so a pause would end the new command
-                        self.voice.listener.begin()
         finally:
             self._voice_running = False
 
     def _voice_loop(self) -> None:
+        stops = self._stops
         for ev in self.voice.events():
             if self.closed:
                 return
-            if not self.tr.listening:
-                continue                         # words heard while not listening are dropped
-            self._utterance_open = ev.kind == WORD or (self._utterance_open and ev.kind != END)
-            self.inbox.put(ev)
+            with self._vlock:                    # (so that nothing gets in behind a stop, where it would begin a new command)
+                if not self.tr.listening or stops != self._stops:
+                    continue                     # heard while not listening, or before a stop: dropped
+                self._utterance_open = ev.kind == WORD or (self._utterance_open and ev.kind != END)
+                self.inbox.put(ev)
 
     # -- running
     def start(self) -> threading.Thread:

@@ -1,6 +1,6 @@
-/* The orb at the top of the screen, which glows with the sound it hears (in text mode, a small text box), and below it the bubble with
-   what OpenDive says and the card with a question. It never tells what is being done. Driven only by engine events (fastcu/ui/events.py). What an action does is seen in the app it
-   acts on, and as a ring at its target (ring.js).
+/* The orb at the top of the screen, which moves with the sound it hears (orb.js; in text mode, a small text box), and below it the bubble with
+   what OpenDive says and the card with a question. It never tells what is being done. Driven only by engine events (fastcu/ui/events.py). What an action does is seen
+   in the app it acts on.
 
      window.fastcu.onEvent(e)     every event arrives here
      window.fastcu.send(cmd)      the only way out: one command, through window.webkit.messageHandlers.fastcu (or fastcu.bridge)
@@ -70,7 +70,6 @@
   function HUD(mount) {
     this.mount = mount;
     this.state = "idle";
-    this.actions = {};
     this.card = null;
     this.typing = false;                   // text mode
     this.inCommand = false;
@@ -100,6 +99,7 @@
     var q = function (s) { return root.querySelector(s); };
     this.root = root;
     this.cap = q(".fc-cap");
+    this.orb = fastcu.Orb(q(".fc-orb"));   // null: hud.css draws it
     this.input = q(".fc-input");
     this.stopBtn = q(".fc-stop");
     this.live = q(".fc-sr");
@@ -205,7 +205,6 @@
 
   HUD.prototype.on_hello = function () {
     this.closeCard();
-    this.actions = {};
     this.inCommand = false;
     if (this.typing) this.on_typing({ on: false });
     this.closeBubble();
@@ -220,7 +219,7 @@
     this.closeBubble();
   };
 
-  // the glow follows the sound
+  // the orb follows the sound
   HUD.prototype.on_level = function (e) {
     var self = this;
     this.glow((this.lvl || 0) * 0.35 + Math.max(0, Math.min(1, e.level)) * 0.65);
@@ -230,6 +229,7 @@
   HUD.prototype.glow = function (level) {
     this.lvl = level;
     this.cap.style.setProperty("--lvl", level.toFixed(3));
+    if (this.orb) this.orb.level(level);
   };
 
   HUD.prototype.on_command = function (e) {
@@ -238,11 +238,8 @@
   };
 
   // what it does is seen in the app it acts on; only "Show me", which does nothing, has to say what it would do
-  HUD.prototype.on_action = function (e) { this.actions[e.id] = e; };
   HUD.prototype.on_result = function (e) {
-    var a = this.actions[e.action] || {};
-    delete this.actions[e.action];
-    if (e.status === "dry_run" && !a.rect) this.openBubble({ kind: "answer", text: e.label });      // (else the ring's label says it)
+    if (e.status === "dry_run") this.openBubble({ kind: "answer", text: e.label });
   };
 
   HUD.prototype.on_confirm = function (e) { this.openCard(e); };
@@ -327,10 +324,12 @@
         self.hideTask = null;
         if (self.wanted()) return;
         self.shown = false;
+        if (self.orb) self.orb.run(false);
         self.reportLayout();
       });
       this.reportLayout();                     // fading: the shell fades its material and shadow with the capsule
     }
+    if (this.orb) this.orb.run(this.shown && this.capShown && !this.typing);
   };
 
   // ------------------------------------------------------------------ the confirmation card

@@ -27,7 +27,7 @@ EVENTS (every event also has "v" and "t", seconds since the start):
 COMMANDS:
 
   ready                             the page has loaded
-  listen         on
+  listen         on (off: the same as stop)
   stop                              stop everything now, and forget what was asked and done
   say            text               text mode: a request
   draft                             text mode: the person began to write one

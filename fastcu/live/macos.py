@@ -129,40 +129,13 @@ def screen_off(Q=None) -> str:
     return ""
 
 
-# The hold keys (fastcu.ui.mac HoldToTalk: Control and Option held down to talk) are physically down, as the
-# shell saw it. What is posted meanwhile could arrive with them: a letter as Control-Option-letter, a click as
-# a context menu (not certain, so not relied on). Posting waits for the release; letting go ends the command
-# anyway. Things done without keys and clicks (opening an app, pressing a button by name) do not wait.
-MODS_HELD = threading.Event()
-MODS_WAIT_S = 8.0                      # then it is posted anyway
-HOLD_MASK = (1 << 18) | (1 << 19) | (1 << 20)      # Control, Option, Command (CGEventFlags)
-
-
-def wait_mods_released(Q=None, timeout: float = MODS_WAIT_S, clock=time.monotonic, sleep=time.sleep) -> float:
-    """Wait while the hold keys are down; returns the seconds waited (0.0: they were not). The system's own
-    view of the keyboard, where it can be asked, ends the wait too (a release the shell did not see)."""
-    if not MODS_HELD.is_set():
-        return 0.0
-    state = getattr(Q, "CGEventSourceFlagsState", None)
-    t0 = clock()
-    while MODS_HELD.is_set() and clock() - t0 < timeout:
-        if state is not None and not int(state(1)) & HOLD_MASK:      # 1: kCGEventSourceStateHIDSystemState
-            MODS_HELD.clear()
-            break
-        sleep(0.01)
-    sleep(0.03)                        # the release reaches the apps first
-    return clock() - t0
-
-
 def post(Q, ev, kind: str | None = None, code: int | None = None, flags: int = 0, chars: str | None = None,
          loc: tuple[float, float] | None = None, tap=None) -> None:
     """Mark, record (key-downs and mouse-downs: `kind` given) and post one CGEvent at the HID level.
-    Refused while the screen is locked (ScreenLocked): typed text would land in the password field.
-    Waits while the hold keys are down (wait_mods_released)."""
+    Refused while the screen is locked (ScreenLocked): typed text would land in the password field."""
     why = screen_off(Q)
     if why:
         raise ScreenLocked("post input", why)
-    wait_mods_released(Q)
     if kind is not None:
         POSTED.record(kind, code, flags, chars, loc)
     Q.CGEventPost(Q.kCGHIDEventTap if tap is None else tap, mark(Q, ev))

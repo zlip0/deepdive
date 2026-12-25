@@ -46,8 +46,6 @@ def build_parser(prog: str = "python -m fastcu.live", description: str | None = 
     u = ap.add_argument_group("interface")
     u.add_argument("--ui", action="store_true", help="the interface on the screen (macOS)")
     u.add_argument("--ui-listen", action="store_true", help="start listening at once")
-    u.add_argument("--ui-shortcut", default=None, help="listen on and off, such as ctrl-opt-space")
-    u.add_argument("--ui-hold", default=None, help="hold to talk, such as ctrl-opt ('none': off)")
     return ap
 
 
@@ -81,15 +79,6 @@ def make_voice_source(a, values: dict):
     src = V.VoiceSource(audio, rec, eos_ms=a.eos_ms, log=say)
     src.listener.rewrite = drop_hesitations
     return src
-
-
-def shortcuts(a, values: dict) -> dict:
-    """The interface's shortcuts: the flags, else the settings."""
-    def off(v):
-        return "" if str(v or "").lower() in ("", "none", "off") else str(v)
-    from ..settings import SHORTCUT, TEXT_SHORTCUT
-    return {"shortcut": off(a.ui_shortcut or values["ui.shortcut"]) or SHORTCUT,
-            "hold": off(a.ui_hold if a.ui_hold is not None else values["ui.hold"]), "text": off(values["ui.text"]) or TEXT_SHORTCUT}
 
 
 def main(argv=None, prog: str | None = None, description: str | None = None) -> int:
@@ -158,7 +147,7 @@ def run(a, handoff, voice, reader) -> int:
         engine = Engine(sess, ui, voice=voice, screen_off=screen_off)
         engine.listen_at_start = a.ui_listen
         prefs = Prefs(path=a.settings, handoff=handoff, engine=engine, speech=getattr(voice, "rec", None), version=__version__)
-        return UI.run(engine, ui_out, prefs=prefs, **shortcuts(a, values))
+        return UI.run(engine, ui_out, prefs=prefs)
     try:
         sess.run(voice or LineSource(sys.stdin, wps=a.wps))
     except KeyboardInterrupt:

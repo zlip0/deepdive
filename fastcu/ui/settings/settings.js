@@ -6,7 +6,6 @@
 
   var S = null;                 // the last state
   var drafts = {};              // what is typed into fields, kept across redraws
-  var recording = null;         // the shortcut being recorded: "ui.shortcut" | "ui.text" | null
   var toastTimer = null;
   var app = document.getElementById("app");
 
@@ -31,34 +30,17 @@
     for (var k in o) if (o[k] !== undefined && o[k] !== null && o[k] !== false) out += " " + k + '="' + esc(o[k] === true ? "" : o[k]) + '"';
     return out;
   }
-  var SYM = { ctrl: "⌃", control: "⌃", opt: "⌥", option: "⌥", alt: "⌥", cmd: "⌘", command: "⌘", shift: "⇧" };
-  var KEYNAME = { space: "Space", "return": "↩", tab: "⇥", esc: "Esc", "delete": "⌫", comma: ",", period: ".",
-    slash: "/", semicolon: ";", quote: "'", minus: "-", equal: "=", left_bracket: "[", right_bracket: "]",
-    backslash: "\\", grave: "`", left: "←", right: "→", up: "↑", down: "↓" };
-  function keycaps(s) {
-    if (!s || s === "none") return '<span class="off">Off</span>';
-    if (s === "esc-esc") return "<kbd>Esc</kbd><kbd>Esc</kbd>";
-    var parts = s.toLowerCase().replace(/\+/g, "-").split("-");
-    var html = "";
-    parts.forEach(function (p, i) {
-      var isMod = SYM[p] && (i < parts.length - 1 || recordingHold(s));
-      html += "<kbd>" + esc(isMod ? SYM[p] : (KEYNAME[p] || p.toUpperCase())) + "</kbd>";
-    });
-    return html;
-  }
-  function recordingHold(s) { return s.split("-").every(function (p) { return SYM[p]; }); }
   // ------------------------------------------------------------------ icons (strokes, currentColor)
   var I = {
     // brain (after Lucide's "brain", ISC licence)
     models: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/><path d="M17.599 6.5a3 3 0 0 0 .399-1.375M6.003 5.125A3 3 0 0 0 6.401 6.5M3.477 10.896a4 4 0 0 1 .585-.396M19.938 10.5a4 4 0 0 1 .585.396M6 18a4 4 0 0 1-1.967-.516M19.967 17.484A4 4 0 0 1 18 18"/></svg>',
-    shortcuts: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><rect x="1.8" y="4" width="12.4" height="8" rx="1.8"/><path d="M4.5 6.6h.01M7 6.6h.01M9.5 6.6h.01M12 6.6h.01M5.5 9.4h5" stroke-width="1.6"/></svg>',
     accounts: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="5.5" cy="10.5" r="3"/><path d="m7.6 8.4 5.4-5.4M11 5l1.6 1.6M9.6 6.4l1.4 1.4"/></svg>',
     cloud: '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"><path d="M3.4 9.5h5.4a2.1 2.1 0 0 0 .2-4.2 3 3 0 0 0-5.8.6 1.8 1.8 0 0 0 .2 3.6z"/></svg>',
     mic: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><rect x="5.8" y="2" width="4.4" height="7.5" rx="2.2"/><path d="M3.6 7.8a4.4 4.4 0 0 0 8.8 0M8 12.3V14"/></svg>',
   };
 
   // ------------------------------------------------------------------ the frame
-  var PANES = [["models", "Models", "blue"], ["accounts", "Accounts", "gray"], ["shortcuts", "Shortcuts", "slate"]];
+  var PANES = [["models", "Models", "blue"], ["accounts", "Accounts", "gray"]];
 
   function saved(id) { return S.keys[id].saved; }
 
@@ -208,34 +190,13 @@
     return statusLine(t.busy ? "busy" : t.ok ? "ok" : "err", t.message);
   }
 
-  // ------------------------------------------------------------------ Shortcuts
-  function recorder(key) {
-    var v = S.settings[key];
-    if (recording === key) return '<button class="recorder recording" data-record="' + key + '">Type a shortcut…</button>';
-    return '<button class="recorder" data-record="' + key + '" aria-label="Change shortcut">' + keycaps(v) + '</button>';
-  }
-  function shortcuts() {
-    var v = S.settings;
-    var holdOn = v["ui.hold"] !== "none";
-    var holdSel = '<span class="keys' + (holdOn ? "" : " dim") + '">' + keycaps(holdOn ? v["ui.hold"] : "ctrl-opt") + '</span>' + sw("ui.hold", holdOn, "Hold to talk");
-    return '<h1 class="pane-title">Shortcuts</h1><p class="pane-lede">These work in every app. Click a shortcut, then press the new keys.</p>' +
-      section("", '<div class="group">' +
-        row("Hold to talk", "Hold the keys alone, speak, and let go. OpenDive acts when you let go.", holdSel) +
-        row("Listen on and off", "Press once to start, again to stop. OpenDive acts when you pause.", recorder("ui.shortcut")) +
-        row("Text mode", "Type instead of talking, with the microphone off. It remembers everything until you click Stop.", recorder("ui.text")) +
-        '</div>', { note: recording ? "Press the keys you want, with at least one of ⌃ ⌥ ⌘. Esc cancels." : "" }) +
-      section("Always", '<div class="group">' + [["Stop", "esc-esc"], ["Menu at the pointer", "ctrl-opt-comma"]].map(function (f) {
-        return row(esc(f[0]), "", '<span class="keys">' + keycaps(f[1]) + '</span>');
-      }).join("") + '</div>', { note: "Clicking or typing yourself while OpenDive acts stops it too." });
-  }
-
   // ------------------------------------------------------------------ render
   var lastView = null, lastFlash = null;
   function render() {
     if (!S) return;
     var focus = document.activeElement && document.activeElement.id;
     var sel = focus && document.activeElement.selectionStart;
-    var body = { models: models, accounts: accounts, shortcuts: shortcuts }[S.pane];
+    var body = { models: models, accounts: accounts }[S.pane];
     var scroll = (document.querySelector(".content") || {}).scrollTop || 0;
     var samePane = app.getAttribute("data-shown") === S.pane;
     // drawing the same view again (every click saves and the state comes back) must not replay the entrances
@@ -292,7 +253,7 @@
       var on = el.getAttribute("aria-checked") !== "true";
       el.setAttribute("aria-checked", on ? "true" : "false");          // move at once; the state follows
       var key = el.getAttribute("data-switch");
-      return send({ cmd: "set", key: key, value: key === "ui.hold" ? (on ? "ctrl-opt" : "none") : on });
+      return send({ cmd: "set", key: key, value: on });
     }
     if ((el = closest(t, "[data-save]"))) {
       var p = el.getAttribute("data-save"), v = (drafts["key-" + p] || "").trim();
@@ -302,13 +263,6 @@
     if ((el = closest(t, "[data-remove]"))) return send({ cmd: "remove_key", account: el.getAttribute("data-remove") });
     if ((el = closest(t, "[data-test]"))) return send({ cmd: "test", account: el.getAttribute("data-test") });
     if ((el = closest(t, "[data-open]"))) { e.preventDefault(); return send({ cmd: "open", target: el.getAttribute("data-open") }); }
-    if ((el = closest(t, "[data-record]"))) {
-      var r = el.getAttribute("data-record");
-      recording = recording === r ? null : r;
-      send({ cmd: "recording", on: !!recording });
-      return render();
-    }
-    if (recording && !closest(t, ".recorder")) { recording = null; send({ cmd: "recording", on: false }); render(); }
   });
 
   document.addEventListener("change", function (e) {
@@ -326,31 +280,7 @@
     if (e.button === 0 && e.target.hasAttribute && e.target.hasAttribute("data-drag")) send({ cmd: "drag" });
   });
 
-  var CODE = { Space: "space", Enter: "return", Tab: "tab", Backspace: "delete", Comma: "comma", Period: "period",
-    Slash: "slash", Semicolon: "semicolon", Quote: "quote", Minus: "minus", Equal: "equal", BracketLeft: "left_bracket",
-    BracketRight: "right_bracket", Backslash: "backslash", Backquote: "grave", ArrowLeft: "left", ArrowRight: "right",
-    ArrowUp: "up", ArrowDown: "down" };
-  function keyName(e) {
-    if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3).toLowerCase();
-    if (/^Digit[0-9]$/.test(e.code)) return e.code.slice(5);
-    if (/^F([1-9]|1[0-2])$/.test(e.code)) return e.code.toLowerCase();
-    return CODE[e.code] || null;
-  }
-
   document.addEventListener("keydown", function (e) {
-    if (recording) {
-      e.preventDefault();
-      if (e.key === "Escape") { recording = null; send({ cmd: "recording", on: false }); return render(); }
-      if (["Control", "Alt", "Meta", "Shift"].indexOf(e.key) >= 0) return;
-      var k = keyName(e);
-      var mods = (e.ctrlKey ? "ctrl-" : "") + (e.altKey ? "opt-" : "") + (e.metaKey ? "cmd-" : "") + (e.shiftKey ? "shift-" : "");
-      if (!k || !(e.ctrlKey || e.altKey || e.metaKey)) return;     // needs a modifier besides Shift
-      var key = recording;
-      recording = null;
-      send({ cmd: "recording", on: false });
-      send({ cmd: "set", key: key, value: mods + k });
-      return;
-    }
     if (e.key === "Escape" && sheet) { e.preventDefault(); sheet = null; return render(); }
     if (e.key === "Escape" && adding && e.target && e.target.id === "key-" + adding) { e.preventDefault(); drafts["key-" + adding] = ""; adding = null; return render(); }
     if (e.metaKey && (e.key === "w" || e.key === "W")) { e.preventDefault(); send({ cmd: "close" }); }

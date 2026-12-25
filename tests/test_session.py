@@ -9,7 +9,7 @@ import pytest
 from fastcu.live import session as SE
 from fastcu.live import trace as TR
 from fastcu.live import words as W
-from fastcu.live.speech import BROKEN, END, FORGET, KEEP, REVISE, STOP, TYPED, WORD, LineSource, WordEvent
+from fastcu.live.speech import BROKEN, END, KEEP, REVISE, STOP, TYPED, WORD, LineSource, WordEvent
 
 
 class Pilot:
@@ -84,10 +84,6 @@ def test_half_a_sentence_waits_for_the_rest_and_is_said_when_none_comes(monkeypa
     s = session(*[SE.UNFINISHED] * 9)                                                # not for ever
     say(s, *["and the"] * (SE.HOLDS + 1))
     assert len(s.pilot.ran) == SE.HOLDS + 1 and s.words == []
-    s = session(SE.UNFINISHED)
-    s.held_listen = True                                                            # the keys were let go: that was all of it
-    say(s, "open the")
-    assert s.words == [] and s.events.empty()
 
 
 def test_what_was_asked_is_kept_until_listening_stops():
@@ -97,10 +93,9 @@ def test_what_was_asked_is_kept_until_listening_stops():
     assert [e["asked"] for e in s.story] == ["open notes", "new tab"]
     say(s, "delete the stop")                                                       # what was said before a "stop" is known too
     assert s.story[-1] == {"asked": "delete the", "done": ["the person said stop before anything was done"]}
-    for kind in (FORGET, STOP):
-        say(s, "open mail")
-        s.on_event(WordEvent(kind))
-        assert s.story == [] and s.did == [] and s.also == []
+    say(s, "open mail")
+    s.on_event(WordEvent(STOP))
+    assert s.story == [] and s.did == [] and s.also == []
 
 
 def test_what_is_typed_is_one_request_word_for_word():
@@ -144,17 +139,14 @@ def test_what_is_typed_during_a_task_or_to_a_card():
     assert not s.confirm("Really?", wait=0.2) and [e.text for e in s.deferred] == ["yes"]
 
 
-def test_switching_off_during_a_task_is_kept_for_after_it():
+def test_a_stop_during_a_task_is_seen_and_kept_for_after_it():
     s = session(SE.DONE)
-    s.events.put(WordEvent(FORGET))
-    s.events.put(WordEvent(WORD, "open"))
-    s.events.put(WordEvent(WORD, "notes"))
-    s.events.put(WordEvent(END))
+    s.events.put(WordEvent(STOP))
     h = SE.Heard(s)
-    assert h.take() == ["open notes"] and not h.stopped
+    assert h.take() == [] and h.stopped
     h.unused = []
     h.close()
-    assert [e.kind for e in s.deferred] == [FORGET]
+    assert [e.kind for e in s.deferred] == [STOP]
 
 
 def test_a_very_long_session_keeps_the_newest():

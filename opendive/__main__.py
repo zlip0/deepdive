@@ -11,7 +11,7 @@ from fastcu.live.__main__ import main
 
 HELP = """OpenDive: talk to your Mac, and it does it.
 
-  opendive                 the interface with the microphone (hold Control-Option to talk)
+  opendive                 the interface with the microphone (Start Listening in its menu)
   opendive --no-voice      without the microphone (Settings only)
   opendive --show-me       start in Show me: it points at what it would do and does nothing
 

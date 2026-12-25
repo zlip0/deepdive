@@ -41,7 +41,7 @@
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>OpenDive hears you while you hold Control-Option. While it listens, the audio goes to ElevenLabs, which turns it into words.</string>
+	<string>OpenDive hears you after you choose Start Listening. While it listens, the audio goes to ElevenLabs, which turns it into words.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>OpenDive uses this for what you ask of the Mac itself, like switching to dark mode.</string>
 	<key>NSHumanReadableCopyright</key>

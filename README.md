@@ -3,8 +3,8 @@
 <p align="center"><b>Talk to your Mac, and it does it.</b><br>
 Open source voice control for macOS.</p>
 
-Hold **Control-Option**, say what you want and let go. OpenDive looks at the screen and does it. A small orb at the top of
-the screen glows when it hears you; words appear below it only when it is unsure, can't do it, or you asked it something. It deletes, sends, buys and
+Click the bird in the menu bar, choose **Start Listening** and say what you want. OpenDive acts when you pause: it looks at the screen and does it. An orb at the top of
+the screen comes alive when it hears you; words appear below it only when it is unsure, can't do it, or you asked it something. It deletes, sends, buys and
 replaces text without asking first.
 Say "undo that" and the text is as it was before your last request: OpenDive keeps it in memory until you stop it, and
 sends or saves it nowhere.
@@ -48,10 +48,10 @@ are kept in your Keychain.
 
 | Key | |
 |---|---|
-| hold **⌃⌥** | talk while held |
-| **⌃⌥ Space** | listen on / off |
 | **⌃⌥ T** | text mode, or back into its box |
 | **Esc Esc** | stop |
+
+Listening is switched on and off in the menu. **Stop Listening** ends everything at once, also what OpenDive is in the middle of.
 
 To build **OpenDive.app** (its own Python inside), run `packaging/macos/build.sh`; see
 [packaging/macos](packaging/macos/README.md).
@@ -62,7 +62,7 @@ To build **OpenDive.app** (its own Python inside), run `packaging/macos/build.sh
 |---|---|
 | `fastcu/live/` | hearing (`scribe`, `voice`, `speech`), looking (`picture`), deciding (`sight`), acting (`hands`, `macos`), your own text (`texts`), the loop (`session`) |
 | `fastcu/agent/` | DeepSeek, through Vercel |
-| `fastcu/ui/` | the orb, the text box, the bubble, the confirmation card, the ring, Settings |
+| `fastcu/ui/` | the orb, the text box, the bubble, the confirmation card, Settings |
 | `fastcu/mac/` | the focused field, the windows, the menu commands and the installed apps |
 | `opendive/` | the app: start, permissions |
 

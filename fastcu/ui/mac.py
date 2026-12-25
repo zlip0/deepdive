@@ -1,20 +1,20 @@
 """The Mac side of the interface (PyObjC, and Carbon for the hot keys): `run` starts it.
 
 AppKit owns the main thread; the engine (fastcu.ui.engine.Engine) runs on a worker thread. Its events cross through a queue that
-a 20 ms timer drains into both pages; the pages' commands come back through a WKScriptMessageHandler named "fastcu".
+a 20 ms timer drains into the page; the page's commands come back through a WKScriptMessageHandler named "fastcu".
 
   * The app has a menu-bar item: Start / Stop Listening, Start / Stop Text Mode, Settings, Quit. While nothing goes on, that is all there is.
   * The orb (in text mode the text box), the bubble and the card (hud/index.html) are in one borderless, NON-ACTIVATING panel at the
     top of the main screen, as big as what the page says it shows ("layout"). Clicks go through the orb; the rest can be clicked. It takes the keyboard only while a card is up (Return and Escape
     answer it) and while the person writes in text mode (KeyFocus). To give the keyboard back it is ordered out and in again; `resignKeyWindow` is never called directly.
   * The system's frosted material is behind the transparent web view, masked to the shapes of the text box and the card. That
-    needs WebKit's private key `drawsBackground`; without it the page draws a solid material and there is no ring.
-  * The ring (hud/ring.html) is in a click-through window as big as the screen the target is on.
+    needs WebKit's private key `drawsBackground`; without it the page draws a solid material.
 
 Keys and the mouse:
-  * the shortcuts are Carbon hot keys: the system consumes them (the front app does not get them), they need no permission, and
-    Python runs only when one is pressed. If one can't be registered, the key monitor handles it;
-  * holding the hold keys alone (Control-Option) listens while they are held (HoldToTalk); Escape twice stops everything;
+  * there is one shortcut, for text mode (Control-Option-T), shown in the menu only. It is a Carbon hot key: the system consumes it
+    (the front app does not get it), it needs no permission, and Python runs only when it is pressed. If it can't be registered,
+    the key monitor handles it. Listening is switched on and off in the menu;
+  * Escape twice stops everything;
   * the person's own key press or click while OpenDive acts stops it. Its own input is recognised by a mark on each event
     (SYNTHETIC_MARK) or by the record of what it just posted (fastcu.live.macos.POSTED).
 """
@@ -30,21 +30,17 @@ import sys
 import threading
 import time
 
-from ..live.macos import KEYCODES, MODS_HELD, POSTED, SYNTHETIC_MARK
-from ..settings import SHORTCUT, TEXT_SHORTCUT
+from ..live.macos import KEYCODES, POSTED, SYNTHETIC_MARK
 from . import events as E
 
 HUD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hud")
 PAD = 18.0                                        # hud.css: the room around what is drawn, for the glow and the shadows
-PANEL_W, PANEL_H = 26 + 2 * PAD, 26 + 2 * PAD     # points: the orb; the size follows the page ("layout": it grows downwards)
-TOP = 10.0                                        # so much of that room lies over the menu bar: the orb is 8 points below it
+PANEL_W, PANEL_H = 64 + 2 * PAD, 64 + 2 * PAD     # points: the orb (44) and its room; the size follows the page ("layout": it grows downwards)
+TOP = 10.0                                        # so much of that room lies over the menu bar: what the page draws begins 8 points below it
 OPAQUE_RADIUS = 26.0                              # opaque mode: the window is the capsule (its height / 2)
 EVENT_NOT_HANDLED = -9874                         # eventNotHandledErr: let the next handler see the event
 STATUS_SYMBOL = "waveform.circle"                  # the menu-bar item when the bird's picture is missing
-HOLD_DELAY_S = 0.15                               # held this long with no other key: a hold, not a shortcut
-HOLD_TAIL_S = 0.15                                # the microphone stays open this long after the keys are let go
-MENU_SHORTCUT = "ctrl-opt-comma"                  # the menu at the pointer: reachable when the menu-bar item is hidden
-                                                  # (a full menu bar puts it behind the notch)
+TEXT_SHORTCUT = "ctrl-opt-t"                      # text mode
 PRODUCT = "OpenDive"                              # the name the person sees (menu bar, Quit); the code stays "fastcu"
 ESC_ESC_S = 0.5
 WRITING_S = 1.5                                   # text mode: this long after a key OpenDive leaves the keyboard to the person
@@ -84,8 +80,6 @@ LEVEL_STATUS = 25                                 # NSStatusWindowLevel (kCGStat
 JOIN_ALL_SPACES, STATIONARY, IGNORES_CYCLE, FULLSCREEN_AUX = 1 << 0, 1 << 4, 1 << 6, 1 << 8
 EV_LEFT_DOWN, EV_LEFT_UP, EV_RIGHT_DOWN, EV_KEYDOWN, EV_OTHER_DOWN = 1, 2, 3, 10, 25   # NSEventType
 MASK_KEYDOWN = 1 << EV_KEYDOWN
-EV_FLAGS_CHANGED = 12                             # NSEventTypeFlagsChanged: a modifier key went down or up
-MASK_FLAGS = 1 << EV_FLAGS_CHANGED
 MASK_MOUSEDOWN = (1 << EV_LEFT_DOWN) | (1 << EV_RIGHT_DOWN) | (1 << EV_OTHER_DOWN)
 FLAG_SHIFT, FLAG_CTRL, FLAG_OPT, FLAG_CMD = 1 << 17, 1 << 18, 1 << 19, 1 << 20
 MODS = FLAG_SHIFT | FLAG_CTRL | FLAG_OPT | FLAG_CMD
@@ -149,11 +143,6 @@ def shortcut_label(s: str) -> str:
     return "".join(sym.get(p, "") for p in parts[:-1]) + parts[-1].capitalize()
 
 
-def shortcut_command(state: str, listening: bool) -> str:
-    """What the shortcut does now: "listen" when nothing is going on, else "stop"."""
-    return "listen" if state in ("idle", "stopped") and not listening else "stop"
-
-
 def menu_key(s: str):
     """A shortcut as an NSMenuItem shows it: (key equivalent, modifier mask), or None when the key has no
     one-character equivalent (then the menu item has no shortcut next to it). Display only: the hot key acts."""
@@ -179,72 +168,7 @@ def wants_panel(e: dict) -> bool:
     """An event after which the HUD has something on screen whatever the page has said so far: the shell
     shows its panel at once (a page in a hidden window may be slow to say it). Hiding is the page's call."""
     t = e.get("type")
-    return (t == "state" and e.get("state") != "idle") or (t == "confirm" or (t == "typing" and e.get("on")) or (t == "reply" and bool(e.get("text"))))
-
-
-def parse_hold(s: str) -> int:
-    """"ctrl-opt" -> the NSEvent modifier flags that are held to talk: two modifiers or more, no key."""
-    parts = [p for p in s.lower().replace("+", "-").split("-") if p]
-    if any(p not in _MOD_FLAGS for p in parts) or len({_MOD_FLAGS[p] for p in parts if p in _MOD_FLAGS}) < 2:
-        raise ValueError(f"cannot use {s!r} as the hold keys (two modifiers or more, no other key, e.g. ctrl-opt)")
-    f = 0
-    for p in parts:
-        f |= _MOD_FLAGS[p]
-    return f
-
-
-def hold_label(s: str) -> str:
-    sym = {"ctrl": "⌃", "control": "⌃", "opt": "⌥", "option": "⌥", "alt": "⌥", "cmd": "⌘", "command": "⌘", "shift": "⇧"}
-    return "".join(sym.get(p, "") for p in s.lower().replace("+", "-").split("-"))
-
-
-class HoldToTalk:
-    """Push to talk on modifier keys alone. The shell feeds it what it sees:
-
-      flags(mods, t)  the modifiers changed. Exactly the hold keys down: a hold may begin. Anything else (one
-                      let go, another modifier added): over; "stop" when this hold had started the listening.
-      key()           a key went down or a hot key fired while they were held: a shortcut (Control-Option-Space),
-                      not a hold. "cancel" when this hold had already started the listening.
-                      "restore" when it had only taken over listening that was already on.
-      due(t, free, takeover)  asked on every tick: True once, `delay_s` after the keys went down with no other
-                      key: start listening now (`free`: nothing is listening yet), or take over the listening
-                      that is already on (`takeover`; else a held line was cut in pieces
-                      at its pauses because listening had been left on by the shortcut). Either way the command
-                      then ends when the keys are let go, not at a pause, and listening goes off."""
-
-    def __init__(self, flags: int, delay_s: float = HOLD_DELAY_S):
-        self.mods, self.delay_s = flags, delay_s
-        self.down_at: float | None = None
-        self.on = self.spoilt = self.took = False
-
-    @property
-    def waiting(self) -> bool:
-        return self.down_at is not None and not self.on and not self.spoilt
-
-    def flags(self, mods: int, t: float) -> str | None:
-        if mods & MODS == self.mods:
-            if self.down_at is None:
-                self.down_at, self.on, self.spoilt, self.took = t, False, False, False
-            return None
-        was_on = self.on
-        self.down_at, self.on, self.spoilt, self.took = None, False, False, False
-        return "stop" if was_on else None
-
-    def key(self) -> str | None:
-        if self.down_at is None:
-            return None
-        was_on, took = self.on, self.took
-        self.on, self.spoilt, self.took = False, True, False
-        return ("restore" if took else "cancel") if was_on else None
-
-    def due(self, t: float, free: bool, takeover: bool = False) -> bool:
-        if not self.waiting or t - self.down_at < self.delay_s:
-            return False
-        if not free and not takeover:
-            self.spoilt = True
-            return False
-        self.on, self.took = True, not free
-        return True
+    return (t == "state" and e.get("state") not in ("idle", "stopped")) or (t == "confirm" or (t == "typing" and e.get("on")) or (t == "reply" and bool(e.get("text"))))
 
 
 class ShortcutGate:
@@ -569,36 +493,10 @@ def appkit_to_ax(frame, primary_h: float):
     return (x, primary_h - y - h, w, h)
 
 
-def screen_for(rect_ax, screens_appkit: list, primary_h: float) -> int:
-    """The display a rectangle (AX coordinates) is on: the one containing its centre, else the one it
-    overlaps most, else 0 (the primary display). `screens_appkit`: NSScreen frames, primary first."""
-    x, y, w, h = rect_ax
-    cx, cy = x + w / 2, y + h / 2
-    best, area = 0, 0.0
-    for i, f in enumerate(screens_appkit):
-        sx, sy, sw, sh = appkit_to_ax(f, primary_h)
-        if sx <= cx < sx + sw and sy <= cy < sy + sh:
-            return i
-        ow = max(0.0, min(x + w, sx + sw) - max(x, sx))
-        oh = max(0.0, min(y + h, sy + sh) - max(y, sy))
-        if ow * oh > area:
-            best, area = i, ow * oh
-    return best
-
-
-def place_ring(rect_ax, screens_appkit: list, primary_h: float):
-    """(display index, the rectangle in the ring page's coordinates on that display: points from the
-    display's top-left corner)."""
-    i = screen_for(rect_ax, screens_appkit, primary_h)
-    sx, sy, _, _ = appkit_to_ax(screens_appkit[i], primary_h)
-    x, y, w, h = rect_ax
-    return i, [float(x - sx), float(y - sy), float(w), float(h)]
-
-
 def panel_frame(visible_frame, page_w: float, page_h: float) -> tuple:
     """(x, y, w, h) of the panel for a page this large: top centre of a screen's visible frame (AppKit coordinates)."""
     x, y, w, h = visible_frame
-    pw, ph = max(PANEL_W, float(page_w) + 2 * PAD), max(PANEL_H, float(page_h) + 2 * PAD)
+    pw, ph = float(page_w) + 2 * PAD, float(page_h) + 2 * PAD
     return x + (w - pw) / 2, y + h + TOP - ph, pw, ph
 
 
@@ -756,35 +654,24 @@ def objc_classes() -> dict:
 class Shell:
     """Everything on the main thread. `run()` blocks until Quit."""
 
-    def __init__(self, engine, outbox: "queue.Queue", shortcut: str = SHORTCUT, hud_dir: str = HUD_DIR,
-                 hold: str = "", prefs=None, text: str = TEXT_SHORTCUT):
+    def __init__(self, engine, outbox: "queue.Queue", hud_dir: str = HUD_DIR, prefs=None):
         self.engine, self.outbox = engine, outbox
         self.prefs = prefs                         # fastcu.ui.prefs.Prefs: the Settings window's state (or None)
         self.settings_win = None                   # fastcu.ui.mac_settings.SettingsWindow, built on first open
-        self.shortcuts_paused = False              # the Settings window is recording a new shortcut
-        self.hold_keys = hold or ""                # modifiers held alone to talk ("ctrl-opt"); "": no such thing
-        self.hold = HoldToTalk(parse_hold(hold)) if hold else None
-        self.primed = False                        # the microphone was opened ahead for a hold that may come
-        self.shortcut = shortcut
-        self.key_code, self.key_flags = parse_shortcut(shortcut)
-        self.text_shortcut = text
-        self.text_code, self.text_flags = parse_shortcut(text)
+        self.text_code, self.text_flags = parse_shortcut(TEXT_SHORTCUT)
         self.away = False                      # text mode: the person used another app since the last request
         self.wrote_at = -1e9                   # and when they last pressed a key in the text box
         self.visible = False                   # the HUD panel is on screen (nothing is, while not listening)
         self.hud_dir = hud_dir
         self.esc = DoubleEsc()
-        self.shortcut_gate, self.text_gate = ShortcutGate(), ShortcutGate()
+        self.text_gate = ShortcutGate()
         self.own = OwnInput()
         self.focus = KeyFocus()
         self.monitors: list = []
-        self.queues: dict = {}                 # "hud" / "ring" -> PageQueue
-        self.views: dict = {}                  # "hud" / "ring" -> WKWebView
-        self.hotkey: CarbonHotKey | None = None
+        self.queues: dict = {}                 # "hud" -> PageQueue
+        self.views: dict = {}                  # "hud" -> WKWebView
         self.text_hotkey: CarbonHotKey | None = None
         self.opaque = os.environ.get("FASTCU_UI_OPAQUE") == "1"
-        self.ring = None
-        self.ring_screen = 0
         self.timer, self.tick_fast, self.last_event_t = None, None, time.monotonic()
         self.activity = None
         self.notices: list = []                # the shell's own error events, shown again after every hello
@@ -851,41 +738,17 @@ class Shell:
             content.setWantsLayer_(True)
             content.layer().setCornerRadius_(OPAQUE_RADIUS)
             content.layer().setMasksToBounds_(True)
-            self.notice("ui:transparency", "FASTCU_UI_OPAQUE=1: solid HUD, no ring." if transparent else
+            self.notice("ui:transparency", "FASTCU_UI_OPAQUE=1: solid HUD." if transparent else
                         "No transparent web view on this Mac (WebKit's drawsBackground key): the HUD draws a "
-                        "solid background and the ring is not shown.")
+                        "solid background.")
         content.addSubview_(hud)
         panel.setContentView_(content)
         # not ordered in here: nothing is on screen until there is something to show (show_panel)
         self.panel, self.effect, self.hud = panel, effect, hud
 
-        # the ring: the size of a screen, click-through, under the HUD; not in opaque mode
-        if not self.opaque:
-            full = AppKit.NSScreen.screens()[0].frame()
-            if OFFSCREEN_DX:
-                full = AppKit.NSMakeRect(full.origin.x + OFFSCREEN_DX, full.origin.y, full.size.width, full.size.height)
-            ring = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
-                full, STYLE_BORDERLESS, BACKING_BUFFERED, False)
-            ring.setReleasedWhenClosed_(False)
-            ring.setOpaque_(False)
-            ring.setBackgroundColor_(AppKit.NSColor.clearColor())
-            ring.setIgnoresMouseEvents_(True)
-            ring.setHasShadow_(False)
-            _guard(ring.setCanHide_, False)
-            ring.setLevel_(LEVEL_STATUS - 1)
-            ring.setCollectionBehavior_(JOIN_ALL_SPACES | STATIONARY | IGNORES_CYCLE | FULLSCREEN_AUX)
-            ringview, ok = self._webview(ring.contentView().bounds(), "ring", "ring.html")
-            ring.setContentView_(ringview)
-            if ok:
-                ring.orderFrontRegardless()
-                self.ring = ring
-            else:                                  # never an opaque window over the whole screen
-                del self.views["ring"], self.queues["ring"]
-
         self._main_menu()
         self._menu()
         self._shortcut()
-        self._menu_shortcut()
         self._monitors()
         if self.prefs is not None:
             from .mac_settings import SettingsWindow
@@ -920,7 +783,7 @@ class Shell:
         wv = objc_classes()["WebView"].alloc().initWithFrame_configuration_(frame, cfg)
         transparent = make_transparent(wv, AppKit.NSColor.clearColor())
         if not transparent and not self.opaque:
-            log("WebKit's drawsBackground key is not available: opaque HUD, no ring")
+            log("WebKit's drawsBackground key is not available: opaque HUD")
             self.opaque = True
         script = WebKit.WKUserScript.alloc().initWithSource_injectionTime_forMainFrameOnly_(
             boot_script(self.opaque), INJECT_AT_DOCUMENT_START, True)
@@ -970,30 +833,19 @@ class Shell:
         menu = AppKit.NSMenu.alloc().init()
         menu.setDelegate_(self.handler)
         self.m_listen = menu.addItemWithTitle_action_keyEquivalent_("Start Listening", "toggleListen:", "")
-        # a line of help, not a command (no action: shown greyed); hidden when there are no hold keys
-        self.m_hold = menu.addItemWithTitle_action_keyEquivalent_("", None, "")
+        key, mods = menu_key(TEXT_SHORTCUT)        # shown next to the item: the hot key acts
+        self.m_text = menu.addItemWithTitle_action_keyEquivalent_("Start Text Mode", "toggleText:", key)
+        self.m_text.setKeyEquivalentModifierMask_(mods)
         menu.addItem_(AppKit.NSMenuItem.separatorItem())
-        self.m_text = menu.insertItemWithTitle_action_keyEquivalent_atIndex_("Start Text Mode", "toggleText:", "", 2)
         items = [self.m_listen, self.m_text]
         if self.prefs is not None:
             items.append(menu.addItemWithTitle_action_keyEquivalent_("Settings…", "openSettings:", ","))
         quit_ = menu.addItemWithTitle_action_keyEquivalent_("Quit " + PRODUCT, "quit:", "q")
         for m in items + [quit_]:
             m.setTarget_(self.handler)
-        self._menu_keys()
         item.setMenu_(menu)
         self.status_item, self.menu = item, menu  # kept: a status item without a reference disappears
         self.update_menu()
-
-    def _menu_keys(self) -> None:
-        """The shortcuts shown next to the menu's items and the hold line (again after a change in Settings)."""
-        for item, keys in ((self.m_listen, self.shortcut), (self.m_text, self.text_shortcut)):
-            mk = menu_key(keys)                    # shown next to the item: the hot key acts
-            item.setKeyEquivalent_(mk[0] if mk else "")
-            item.setKeyEquivalentModifierMask_(mk[1] if mk else 0)
-        if getattr(self, "m_hold", None) is not None:
-            self.m_hold.setTitle_(f"Hold {hold_label(self.hold_keys)} to Talk" if self.hold is not None else "")
-            self.m_hold.setHidden_(self.hold is None)
 
     def _main_menu(self) -> None:
         """An accessory app has no menu bar of its own, but its main menu's key equivalents still work while one
@@ -1054,7 +906,6 @@ class Shell:
     def open_settings(self, pane: str | None = None) -> None:
         if self.settings_win is None:
             return
-        self._hold_spoilt()
         self.set_tick(True)
         self.settings_win.show(pane)
 
@@ -1072,69 +923,6 @@ class Shell:
     def open_url(self, url: str) -> None:
         from Foundation import NSURL
         self.AppKit.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
-
-    def _close_hotkeys(self) -> None:
-        for name in ("hotkey", "text_hotkey", "menu_hotkey"):
-            hk = getattr(self, name, None)
-            if hk is not None:
-                hk.close()
-            setattr(self, name, None)
-
-    def pause_shortcuts(self, on: bool) -> None:
-        """While Settings records a new shortcut, OpenDive's own shortcuts and hold keys do nothing (a hot key
-        would swallow the very keys being recorded)."""
-        on = bool(on)
-        if on == self.shortcuts_paused:
-            return
-        self.shortcuts_paused = on
-        if on:
-            self._hold_spoilt()
-            self._close_hotkeys()
-        else:
-            self._shortcut()
-            self._menu_shortcut()
-        log("shortcuts " + ("paused (Settings is recording one)" if on else "back on"))
-
-    def rebind(self, key: str, value: str) -> str:
-        """A shortcut changed in Settings: registered at once. Returns "" or why it did not take (the old one
-        stays then)."""
-        value = "" if str(value or "").lower() in ("", "none") else str(value).lower()
-        self.pause_shortcuts(False)
-        if key in ("ui.shortcut", "ui.text"):
-            text = key == "ui.text"
-            old, other = (self.text_shortcut, self.shortcut) if text else (self.shortcut, self.text_shortcut)
-            if not value or value == old:
-                return ""
-            code, flags = parse_shortcut(value)
-            if (code, flags) == parse_shortcut(other):
-                return f"{shortcut_label(value)} is OpenDive's other shortcut. Try another."
-            hk = self._hot_key(code, flags, text)
-            st = hk.register()
-            if st != 0:
-                return f"macOS would not take {shortcut_label(value)} ({st}). Try another."
-            was = self.text_hotkey if text else self.hotkey
-            if was is not None:
-                was.close()
-            if text:
-                self.text_hotkey, self.text_shortcut, self.text_code, self.text_flags = hk, value, code, flags
-            else:
-                self.hotkey, self.shortcut, self.key_code, self.key_flags = hk, value, code, flags
-            log(f"{'text mode ' if text else ''}shortcut now {shortcut_label(value)}")
-        elif key == "ui.hold":
-            if value == self.hold_keys:
-                return ""
-            flags = parse_hold(value) if value else 0
-            self._hold_spoilt()
-            for m in getattr(self, "hold_monitors", []):
-                _guard(self.AppKit.NSEvent.removeMonitor_, m)
-            self.hold_monitors = []
-            MODS_HELD.clear()
-            self.hold_keys, self.hold = value, (HoldToTalk(flags) if value else None)
-            self._hold_monitors()
-        else:
-            return ""
-        _guard(self._menu_keys)
-        return ""
 
     def _bird_icon(self):
         """OpenDive's bird as a menu-bar template image (assets/icon/MenuBarIconTemplate.png and @2x; in the app
@@ -1212,50 +1000,15 @@ class Shell:
         self.m_listen.setTitle_("Stop Listening" if tr.listening else "Start Listening")
         self.m_text.setTitle_("Stop Text Mode" if tr.texting else "Start Text Mode")
 
-    def _hot_key(self, code: int, flags: int, text: bool) -> CarbonHotKey:
-        return CarbonHotKey(code, flags, self.on_text if text else lambda: self.on_shortcut("hot key"), hotkey_id=2 if text else 1)
-
-    def _shortcut(self):
-        for text, keys, code, flags in ((False, self.shortcut, self.key_code, self.key_flags),
-                                        (True, self.text_shortcut, self.text_code, self.text_flags)):
-            hk = self._hot_key(code, flags, text)
-            st = hk.register()
-            if st == 0:
-                setattr(self, "text_hotkey" if text else "hotkey", hk)
-                log(f"shortcut {shortcut_label(keys)}: registered hot key (consumed: the front app does not get it)")
-                continue
-            self.notice("ui:shortcut", f"The shortcut {shortcut_label(keys)} could not be registered as a hot key ({st}). It still "
-                                       "works, but the key press also reaches the app in front. Choose another in Settings.")
-
-    def _menu_shortcut(self):
-        """Control-Option-comma: the menu-bar item's menu, at the pointer (for when the item is hidden behind the notch). Best effort: no hot key, no shortcut."""
-        self.menu_hotkey = None
-        code, flags = parse_shortcut(MENU_SHORTCUT)
-        hk = CarbonHotKey(code, flags, self.show_menu, hotkey_id=3)
-        st = hk.register()
+    def _shortcut(self) -> None:
+        hk = CarbonHotKey(self.text_code, self.text_flags, self.on_text)
+        st, keys = hk.register(), shortcut_label(TEXT_SHORTCUT)
         if st == 0:
-            self.menu_hotkey = hk
-            log(f"menu shortcut {shortcut_label(MENU_SHORTCUT)}: the menu at the pointer")
+            self.text_hotkey = hk
+            log(f"shortcut {keys}: registered hot key (consumed: the front app does not get it)")
         else:
-            log(f"menu shortcut {shortcut_label(MENU_SHORTCUT)}: could not be registered ({st})")
-
-    def show_menu(self) -> None:
-        """The status item's menu as a pop-up at the pointer."""
-        if getattr(self, "menu", None) is None:
-            return
-        self._hold_spoilt()
-        AppKit = self.AppKit
-        self.update_menu()
-        prev = AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
-        AppKit.NSApp.activateIgnoringOtherApps_(True)       # an accessory app's pop-up menu tracks only when active
-        self.menu.popUpMenuPositioningItem_atLocation_inView_(None, AppKit.NSEvent.mouseLocation(), None)
-        try:                                                # the menu is closed: the app in front before gets the
-            win = AppKit.NSApp.keyWindow()                  # keyboard back, unless an item opened a window here
-            if (prev is not None and int(prev.processIdentifier()) != os.getpid() and not bool(prev.isTerminated())
-                    and (win is None or not win.canBecomeMainWindow())):
-                prev.activateWithOptions_(0)
-        except Exception:
-            pass
+            self.notice("ui:shortcut", f"The shortcut {keys} could not be registered as a hot key ({st}). It still works, but the key "
+                                       "press also reaches the app in front.")
 
     def _monitors(self):
         M = self.AppKit.NSEvent
@@ -1269,28 +1022,9 @@ class Shell:
             M.addLocalMonitorForEventsMatchingMask_handler_(MASK_KEYDOWN, local_key),
             M.addGlobalMonitorForEventsMatchingMask_handler_(MASK_MOUSEDOWN, lambda ev: _guard(self.on_click, ev)),
         ) if m is not None]
-        self._hold_monitors()
         if len(self.monitors) < 3:
             log("a global event monitor could not be installed (Accessibility / Input Monitoring?): Esc Esc and "
                 "'your input takes control back' may not work")
-
-    def _hold_monitors(self) -> None:
-        """The hold keys: modifiers alone, seen as flags-changed events (none when there are no hold keys)."""
-        self.hold_monitors = []
-        if self.hold is None:
-            return
-        M = self.AppKit.NSEvent
-
-        def local_flags(ev):
-            _guard(self.on_flags, ev)
-            return ev
-
-        hm = [m for m in (
-            M.addGlobalMonitorForEventsMatchingMask_handler_(MASK_FLAGS, lambda ev: _guard(self.on_flags, ev)),
-            M.addLocalMonitorForEventsMatchingMask_handler_(MASK_FLAGS, local_flags)) if m is not None]
-        self.hold_monitors = hm
-        log(f"hold {hold_label(self.hold_keys)} to talk: " + ("on" if len(hm) == 2 else
-            "the key monitor could not be installed (Accessibility / Input Monitoring?)"))
 
     # -- input
     def panel_shown(self) -> bool:
@@ -1300,6 +1034,7 @@ class Shell:
             return True
 
     def toggle_listen(self):
+        """The menu's Start / Stop Listening."""
         self.set_tick(True)
         self.engine.command(E.command("listen", on=not self.engine.tr.listening))
 
@@ -1316,30 +1051,8 @@ class Shell:
         if not self.text_gate.accept(time.monotonic()):
             return
         self.set_tick(True)
-        if self.hold is not None:
-            self.hold.key()                        # its keys may be the hold keys and one more
         self.away = False
         self.engine.text()
-        self._prime_sync()
-
-    def on_shortcut(self, source: str) -> None:
-        if not self.shortcut_gate.accept(time.monotonic()):
-            return
-        self.set_tick(True)
-        res = self.hold.key() if self.hold is not None else None
-        if res == "cancel":
-            log("shortcut while the hold keys listen: listening stays on as the shortcut's")
-            self.engine.listen(True)               # the hold keys had started listening: the shortcut keeps it
-            return                                 # on, from now on as its own (a pause ends a command)
-        if res == "restore":                       # the hold had only taken over listening that was on: it is
-            self.engine.listen(True)               # its own again, and the shortcut stops it as always
-        self._prime_sync()
-        if self.engine.tr.texting or shortcut_command(self.engine.tr.state, self.engine.tr.listening) == "listen":
-            log("shortcut: listening on (a pause ends a command)")
-            self.engine.command(E.command("listen", on=True))
-        else:
-            log("shortcut: stop")
-            self.engine.stop("shortcut")
 
     def show_panel(self, on: bool) -> None:
         """The HUD panel on / off the screen (never key by this: canBecomeKeyWindow decides that)."""
@@ -1378,73 +1091,11 @@ class Shell:
         except Exception:
             _guard(lambda: p.setAlphaValue_(alpha))
 
-    # -- the hold keys (push to talk)
-    def on_flags(self, ev) -> None:
-        """A modifier key went down or up (ours never do: fastcu posts keys with their flags, no modifier keys)."""
-        if self.hold is None or self.shortcuts_paused:
-            return
-        cg = ev.CGEvent()
-        if cg is not None and int(self.Quartz.CGEventGetIntegerValueField(cg, SOURCE_USER_DATA)) == SYNTHETIC_MARK:
-            return
-        now = time.monotonic()
-        res = self.hold.flags(int(ev.modifierFlags()) & MODS, now)
-        if self.hold.down_at is not None:          # what OpenDive types and clicks waits for the release
-            MODS_HELD.set()
-        else:
-            MODS_HELD.clear()
-        if self.hold.waiting:
-            self.last_event_t = now                # the fast tick decides after HOLD_DELAY_S (hold_tick)
-            self.set_tick(True)
-        if res == "stop":
-            log("hold keys let go: the command ends")
-            self.set_tick(True)
-            self.engine.listen(False, flush=True, tail_s=HOLD_TAIL_S)
-        self._prime_sync()
-
-    def _prime_sync(self) -> None:
-        """The microphone is opened the moment the hold keys are down (it takes about 0.2 s to open; whether
-        this is a hold is known HOLD_DELAY_S later), and closed again if it turns out to be a shortcut."""
-        want = self.hold is not None and self.hold.waiting and not self.engine.tr.texting
-        if want and not self.primed:
-            if not self.engine.tr.listening:
-                self.primed = True
-                self.engine.prime()
-        elif not want and self.primed:
-            self.primed = False
-            if not self.hold.on:                   # not a hold after all (a hold's listen(True) took it over)
-                self.engine.unprime()
-
-    def hold_tick(self, now: float) -> None:
-        if self.hold is None or not self.hold.waiting:
-            return
-        if self.engine.tr.texting:                 # text mode: the microphone stays off
-            self.hold.key()
-            return
-        voice, on = self.engine.voice is not None, bool(self.engine.tr.listening)
-        if self.hold.due(now, voice and not on, takeover=voice and on):
-            log("hold keys held: listening" + (" (took over the listening that was on)" if self.hold.took else ""))
-            self.engine.listen(True, held=True)
-        self._prime_sync()
-
-    def _hold_spoilt(self) -> None:
-        """Another key or shortcut came while the hold keys were down: not a hold. What it had started stops."""
-        res = self.hold.key() if self.hold is not None else None
-        if res == "cancel":
-            self.engine.command(E.command("listen", on=False))
-        elif res == "restore":                     # listening was on before the keys went down: as it was
-            self.engine.listen(True)
-        self._prime_sync()
-
     def on_key(self, ev, local: bool):
         obs = observe(ev, self.Quartz)
-        if self.own.is_ours(obs) or self.shortcuts_paused:
+        if self.own.is_ours(obs):
             return
-        if not (obs["code"] == self.key_code and obs["flags"] == self.key_flags):
-            self._hold_spoilt()
-        if obs["code"] == self.key_code and obs["flags"] == self.key_flags:
-            self.on_shortcut("key monitor")        # only reached when the hot key is not registered
-            return
-        if obs["code"] == self.text_code and obs["flags"] == self.text_flags:
+        if obs["code"] == self.text_code and obs["flags"] == self.text_flags:      # only reached when the hot key is not registered
             self.on_text()
             return
         if local:
@@ -1606,14 +1257,13 @@ class Shell:
             except queue.Empty:
                 break
         now = time.monotonic()
-        self.hold_tick(now)
         if not batch:
             if self.tick_fast and not self.panel_shown() and now - self.last_event_t > TICK_REST_AFTER_S:
                 self.set_tick(False)
             return
         self.last_event_t = now
         self.set_tick(True)
-        hud, ring = [], []
+        hud = []
         menu = False
         for e in batch:
             if DEBUG and e.get("type") != "level":
@@ -1622,8 +1272,6 @@ class Shell:
             if e["type"] == "hello":
                 for n in self.notices:
                     hud += self.queues["hud"].push(n)
-            if "ring" in self.queues:
-                ring += self.queues["ring"].push(self._for_ring(e))
             if wants_panel(e):
                 self.show_panel(True)              # before the focus: a card's panel must be on screen to be key
             self._do_focus(self.focus.on_event(e))
@@ -1633,21 +1281,8 @@ class Shell:
                 self._do_focus(self.focus.on_event(back))
             menu = menu or e["type"] in ("state", "hello", "typing")
         self._send("hud", hud)
-        self._send("ring", ring)
         if menu:
             self.update_menu()
-
-    def _for_ring(self, e: dict) -> dict:
-        """An action's rectangle in the ring page's coordinates; the ring window moves to the target's display."""
-        if e.get("type") != "action" or not e.get("rect") or self.ring is None:
-            return e
-        screens = [s.frame() for s in self.AppKit.NSScreen.screens()]
-        frames = [(f.origin.x, f.origin.y, f.size.width, f.size.height) for f in screens]
-        i, rect = place_ring(e["rect"], frames, frames[0][3])
-        if i != self.ring_screen:
-            self.ring.setFrame_display_(screens[i], True)
-            self.ring_screen = i
-        return {**e, "rect": rect}
 
     def _send(self, name: str, events: list) -> None:
         if events and name in self.views:
@@ -1711,10 +1346,12 @@ class Shell:
             return
         self._down = True
         log(f"own input recognised: {self.own.by_marker} by marker, {self.own.by_record} by record only")
-        for m in self.monitors + getattr(self, "hold_monitors", []):
+        for m in self.monitors:
             _guard(self.AppKit.NSEvent.removeMonitor_, m)
         self.monitors = []
-        self._close_hotkeys()
+        if self.text_hotkey is not None:
+            self.text_hotkey.close()
+            self.text_hotkey = None
         if self.timer is not None:
             self.timer.invalidate()
         if self.settings_win is not None:
@@ -1741,8 +1378,8 @@ class Shell:
         # Ctrl-C in the terminal: Python runs this at the next timer tick (main thread), then quits cleanly
         signal.signal(signal.SIGINT, lambda *a: self.quit())
         signal.signal(signal.SIGTERM, lambda *a: self.quit())     # kill
-        if DEBUG:                                  # kill -USR1 <pid>: as if the shortcut was pressed
-            signal.signal(signal.SIGUSR1, lambda *a: _guard(self.on_shortcut, "debug signal"))
+        if DEBUG:                                  # kill -USR1 <pid>: Start / Stop Listening
+            signal.signal(signal.SIGUSR1, lambda *a: _guard(self.toggle_listen))
         self.engine.start()
         try:
             app.run()
@@ -1750,10 +1387,9 @@ class Shell:
             self.shutdown()
 
 
-def run(engine, outbox: "queue.Queue", shortcut: str = SHORTCUT, hold: str = "", prefs=None,
-        text: str = TEXT_SHORTCUT) -> int:
+def run(engine, outbox: "queue.Queue", prefs=None) -> int:
     """Start the shell (main thread) and the engine (worker thread); returns when the person quits."""
     if threading.current_thread() is not threading.main_thread():
         raise RuntimeError("the Mac interface must run on the main thread")
-    Shell(engine, outbox, shortcut=shortcut, hold=hold, prefs=prefs, text=text).run()
+    Shell(engine, outbox, prefs=prefs).run()
     return 0

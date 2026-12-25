@@ -16,7 +16,7 @@ def test_defaults(tmp_path):
     assert (s["handoff.mode"], s["handoff.provider"]) == ("online", "vercel")
     assert s["handoff.thinking"] == "low" and s["handoff.max_steps"] == 20 and s["handoff.max_seconds"] == 180.0
     assert s["speech.scribe_model"] == "scribe_v3_live"
-    assert (s["ui.mode"], s["ui.shortcut"], s["ui.hold"]) == ("act", "ctrl-opt-space", "ctrl-opt")
+    assert s["ui.mode"] == "act"
     assert set(s.sources.values()) == {"default"}
 
 
@@ -55,7 +55,7 @@ def test_a_value_that_makes_no_sense_never_stops_the_start(tmp_path, line, capsy
 
 
 @pytest.mark.parametrize("change, why", [({"handoff.mode": "cloud"}, "must be one of"), ({"handoff.max_steps": 0}, "between"),
-                                         ({"handoff.max_steps": "many"}, "must be int"), ({"ui.shortcut": " "}, "must not be empty"),
+                                         ({"handoff.max_steps": "many"}, "must be int"), ({"speech.scribe_model": " "}, "must not be empty"),
                                          ({"nope": 1}, "unknown setting")])
 def test_what_is_written_is_checked(tmp_path, change, why):
     with pytest.raises(S.SettingsError, match=why):
@@ -82,11 +82,11 @@ def test_bad_env_and_cli(tmp_path):
 def test_writing_keeps_the_other_settings_and_checks_everything_first(tmp_path):
     f = str(tmp_path / "d" / "s.toml")
     S.set_values({"handoff.mode": "local"}, f)
-    S.set_values({"handoff.max_seconds": "90", "ui.hold": "none"}, f)
+    S.set_values({"handoff.max_seconds": "90", "ui.mode": "show"}, f)
     s = S.load(f, env={})
-    assert (s["handoff.mode"], s["handoff.max_seconds"], s["ui.hold"]) == ("local", 90.0, "none")
+    assert (s["handoff.mode"], s["handoff.max_seconds"], s["ui.mode"]) == ("local", 90.0, "show")
     before = open(f).read()
-    for bad in ({"handoff.mode": "online", "handoff.secret_key": "x"}, {"ui.hold": "none", "handoff.max_steps": 0}):
+    for bad in ({"handoff.mode": "online", "handoff.secret_key": "x"}, {"ui.mode": "act", "handoff.max_steps": 0}):
         with pytest.raises(S.SettingsError):
             S.set_values(bad, f)
     assert open(f).read() == before
@@ -106,7 +106,7 @@ def test_a_file_of_the_app_before_the_overhaul_still_opens(tmp_path, capsys):
               '[speech]\nmodel = "parakeet"\n[ui]\nwelcomed = true\ntype_shortcut = "ctrl-opt-t"\n')
     s = S.load(f, env={})
     assert (s["handoff.provider"], s["handoff.thinking"]) == ("vercel", "low") and len(s.notes) == 5
-    S.set_values({"ui.hold": "none"}, f, env={})
+    S.set_values({"ui.mode": "show"}, f, env={})
     assert 'model = "parakeet"' in open(f).read() and "welcomed = true" in open(f).read()
 
 

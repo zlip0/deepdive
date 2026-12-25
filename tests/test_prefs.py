@@ -72,17 +72,10 @@ def test_the_keychain_value_goes_on_stdin_never_on_the_command_line():
 
 class Shell:
     def __init__(self):
-        self.opened, self.rebinds, self.paused, self.closed, self.why = [], [], [], 0, ""
+        self.opened, self.closed = [], 0
 
     def open_url(self, url):
         self.opened.append(url)
-
-    def rebind(self, key, value):
-        self.rebinds.append((key, value))
-        return self.why
-
-    def pause_shortcuts(self, on):
-        self.paused.append(on)
 
     def close_settings(self):
         self.closed += 1
@@ -105,7 +98,7 @@ def values(p):
 def test_the_window_has_three_tabs_and_no_key_in_its_state(prefs, monkeypatch):
     monkeypatch.setattr(P, "test_connection", lambda account, key, v: (True, "Connected."))
     s = prefs.state()
-    assert P.PANES == ("models", "accounts", "shortcuts") and s["pane"] == "models" and s["version"] == "test"
+    assert P.PANES == ("models", "accounts") and s["pane"] == "models" and s["version"] == "test"
     assert [p["id"] for p in s["providers"]] == ["vercel"] and all(p["model"] and p["note"] for p in s["providers"])
     assert set(s["keys"]) == {"vercel", "elevenlabs"}
     prefs.command({"cmd": "save_key", "account": "vercel", "value": "  " + OAI + "  "})
@@ -150,23 +143,12 @@ def test_a_choice_over_an_old_file_counts_from_then_on(prefs, command, want):
     assert (values(prefs)["handoff.provider"], values(prefs)["handoff.thinking"]) == want
 
 
-def test_shortcuts_are_checked_bound_at_once_and_paused_while_one_is_recorded(prefs):
-    prefs.command({"cmd": "recording", "on": True})
-    prefs.command({"cmd": "set", "key": "ui.shortcut", "value": "cmd-shift-l"})
-    prefs.command({"cmd": "set", "key": "ui.hold", "value": "none"})
-    assert prefs.shell.paused == [True] and prefs.shell.rebinds == [("ui.shortcut", "cmd-shift-l"), ("ui.hold", "none")]
-    s = prefs.pushed[-1]["settings"]
-    assert (s["ui.shortcut"], s["ui.hold"]) == ("cmd-shift-l", "none")
-    for value, why in (("none", "Listening needs a shortcut."), ("ctrl-opt-qq", "cannot use"), ("space", "cannot use")):
-        prefs.command({"cmd": "set", "key": "ui.shortcut", "value": value})
-        assert why in prefs.pushed[-1]["flash"]["text"] and values(prefs)["ui.shortcut"] == "cmd-shift-l"
-    prefs.shell.why = "macOS would not take it."
-    prefs.command({"cmd": "set", "key": "ui.text", "value": "cmd-shift-k"})
-    assert values(prefs)["ui.text"] == "cmd-shift-k" and prefs.shell.rebinds[-1] == ("ui.text", "cmd-shift-k")
-    prefs.command({"cmd": "set", "key": "ui.text", "value": ""})
-    assert "Text mode needs a shortcut" in prefs.pushed[-1]["flash"]["text"]
-    prefs.command({"cmd": "set", "key": "ui.shortcut", "value": "cmd-shift-m"})
-    assert prefs.pushed[-1]["flash"]["text"] == "macOS would not take it."
+def test_shortcuts_are_nothing_to_set(prefs):
+    for key in ("ui.shortcut", "ui.hold", "ui.text"):
+        prefs.command({"cmd": "set", "key": key, "value": "cmd-shift-l"})
+        assert "unknown setting" in prefs.pushed[-1]["flash"]["text"] and key not in values(prefs)
+    prefs.command({"cmd": "pane", "pane": "shortcuts"})
+    assert prefs.pushed[-1]["pane"] == "models"
 
 
 def test_only_known_links_open_and_other_messages_do_nothing(prefs):

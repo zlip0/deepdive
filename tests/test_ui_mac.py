@@ -1,5 +1,5 @@
 """fastcu/ui/mac.py without a screen: the shortcuts (Carbon is a fake), Escape twice, own input, key focus, the page queue,
-coordinates for several displays, the panel, hold to talk; and the stop that takes effect at once (fastcu/ui/engine.py)."""
+coordinates for several displays, the panel; and the stop that takes effect at once (fastcu/ui/engine.py)."""
 import json
 import os
 import queue
@@ -29,10 +29,6 @@ def test_shortcut_parsing_and_carbon_modifiers():
     for bad in ("space", "ctrl-hyper-space", "ctrl-opt-nokey"):
         with pytest.raises(ValueError):
             M.parse_shortcut(bad)
-    assert M.shortcut_command("idle", False) == "listen"
-    assert M.shortcut_command("stopped", False) == "listen"
-    assert M.shortcut_command("idle", True) == "stop"
-    assert M.shortcut_command("acting", False) == "stop"
     g = M.ShortcutGate(0.3)
     assert g.accept(10.0) and not g.accept(10.1) and g.accept(10.5)
     # the shortcut as the menu shows it next to its item (display only)
@@ -369,21 +365,13 @@ def test_appkit_and_accessibility_coordinates():
     assert M.appkit_to_ax(M.appkit_to_ax(r, 900), 900) == r
 
 
-def test_the_ring_goes_to_the_display_of_the_target():
-    assert M.place_ring([10, 40, 30, 30], SCREENS, 900) == (0, [10.0, 40.0, 30.0, 30.0])
-    assert M.place_ring([100, -1000, 50, 20], SCREENS, 900) == (1, [100.0, 80.0, 50.0, 20.0])
-    assert M.place_ring([-1200, 700, 40, 40], SCREENS, 900) == (2, [80.0, 700.0, 40.0, 40.0])
-    # centre off every display: the one it overlaps most
-    assert M.screen_for([1430, 880, 100, 10], [PRIMARY], 900) == 0
-    assert M.screen_for([5000, 5000, 10, 10], SCREENS, 900) == 0
-
-
 def test_panel_placement_and_material_mask():
     room = (0, 25, 1440, 850)                                                    # the menu bar begins at 875
-    x, y, w, h = M.panel_frame(room, 26, 26)
-    assert (w, h) == (M.PANEL_W, M.PANEL_H) == (62, 62) and x + w / 2 == 720 and 875 - (y + h - M.PAD) == 8          # the orb: 8 below it
+    x, y, w, h = M.panel_frame(room, 64, 64)
+    assert (w, h) == (M.PANEL_W, M.PANEL_H) == (100, 100) and x + w / 2 == 720 and 875 - (y + h - M.PAD) == 8          # the orb and its room: 8 below it
     X, Y, W, H = M.panel_frame(room, 340, 200)
     assert X + W / 2 == 720 and Y + H == y + h and (W, H) == (376, 236)          # a bubble: the same middle and top, larger downwards
+    assert M.panel_frame(room, 320, 38)[3] == 74                                 # the text box: nothing below it takes clicks
     # the text box, and a card below it: measured from the top by the page, from the bottom in the mask
     assert M.mask_rects(320, [[0, 0, 320, 38, 19]], 356, 74) == [(18.0, 18.0, 320.0, 38.0, 19.0)]
     assert M.mask_rects(340, [[10, 0, 320, 38, 19], [0, 48, 340, 110, 20]], 376, 194) == [(28.0, 138.0, 320.0, 38.0, 19.0), (18.0, 18.0, 340.0, 110.0, 20.0)]
@@ -404,8 +392,9 @@ def test_each_shape_draws_its_own_shadow_and_the_window_none():
 
 def test_which_events_put_the_panel_on_screen():
     assert not M.wants_panel({"type": "hello", "mode": "act"})
-    assert not M.wants_panel({"type": "state", "state": "idle"})          # not listening: nothing on screen
-    for st in ("listening", "thinking", "acting", "confirming", "stopped"):
+    for st in ("idle", "stopped"):                                        # nothing goes on: nothing on screen
+        assert not M.wants_panel({"type": "state", "state": st})
+    for st in ("listening", "thinking", "acting", "confirming"):
         assert M.wants_panel({"type": "state", "state": st})
     assert M.wants_panel({"type": "confirm"}) and M.wants_panel({"type": "reply", "text": "It is due on 3 March."})
     assert not M.wants_panel({"type": "reply", "text": ""})
@@ -581,14 +570,6 @@ class FakePanel:
             raise AssertionError("ordered in while it may still become key")
 
 
-class FakeRing:
-    def __init__(self):
-        self.frames = []
-
-    def setFrame_display_(self, f, d):
-        self.frames.append((f.origin.x, f.origin.y))
-
-
 class FakeTr:
     state, listening, texting, mode = "idle", False, False, "act"
 
@@ -613,9 +594,9 @@ def _shell():
     eng, out = FakeEngine(), queue.Queue()
     sh = M.Shell(eng, out)
     sh.AppKit, sh.Quartz = FakeAppKit, FakeQuartz
-    sh.views = {"hud": FakeView(), "ring": FakeView()}
-    sh.queues = {"hud": M.PageQueue(), "ring": M.PageQueue()}
-    sh.panel, sh.hud, sh.ring = FakePanel(sh), sh.views["hud"], FakeRing()
+    sh.views = {"hud": FakeView()}
+    sh.queues = {"hud": M.PageQueue()}
+    sh.panel, sh.hud = FakePanel(sh), sh.views["hud"]
     sh.update_menu = lambda: None
     sh.own = M.OwnInput(PostedEvents(window_s=0.35))
     return sh, eng, out
@@ -629,18 +610,15 @@ ACTION = dict(id=1, kind="click", label="Click: Back", rect=[100.0, -1000.0, 50.
 HELLO = dict(mode="act", voice=True)
 
 
-def test_shell_drain_holds_events_until_each_page_loaded_and_places_the_ring():
+def test_shell_drain_holds_events_until_the_page_loaded():
     sh, eng, out = _shell()
     out.put(_ev("hello", **HELLO))
     out.put(_ev("action", **ACTION))
     sh.drain()
-    assert sh.views["hud"].js == [] and sh.views["ring"].js == []      # not loaded yet: nothing evaluated
-    assert sh.ring.frames == [(0, 900)]                                # the target is on the display above
+    assert sh.views["hud"].js == []      # not loaded yet: nothing evaluated
     sh.page_loaded(sh.views["hud"])
     assert [e["type"] for e in sh.views["hud"].js[0]] == ["hello", "action"]
     assert sh.views["hud"].js[0][1]["rect"] == ACTION["rect"]          # the HUD gets the event as it is
-    sh.page_loaded(sh.views["ring"])
-    assert sh.views["ring"].js[0][1]["rect"] == [100.0, 80.0, 50.0, 20.0]   # the ring: its display's points
     out.put(_ev("word", i=0, text="back", revised=False))
     out.put(_ev("state", state="listening", prev="idle"))
     sh.drain()
@@ -686,10 +664,14 @@ def test_a_reply_shows_the_panel_without_taking_the_keyboard():
 def test_shell_keys_shortcut_esc_esc_and_your_input():
     sh, eng, out = _shell()
     K = lambda code, chars="", flags=0, mark=0: FakeKey(code, chars, flags, mark)   # noqa: E731
-    sh.on_key(K(49, " ", M.FLAG_CTRL | M.FLAG_OPT), local=False)    # no hot key: the monitor's shortcut
-    assert eng.cmds == [E.command("listen", on=True)]
-    sh.on_key(K(49, " ", M.FLAG_CTRL | M.FLAG_OPT), local=False)    # the same press seen twice: once
-    assert len(eng.cmds) == 1
+    sh.on_key(K(17, "t", M.FLAG_CTRL | M.FLAG_OPT), local=False)    # no hot key: the monitor's shortcut
+    assert eng.texts == 1
+    sh.on_key(K(17, "t", M.FLAG_CTRL | M.FLAG_OPT), local=False)    # the same press seen twice: once
+    assert eng.texts == 1
+    eng.tr.texting = False
+    for code, chars in ((49, " "), (43, ",")):                      # no other shortcut does anything
+        sh.on_key(K(code, chars, M.FLAG_CTRL | M.FLAG_OPT), local=False)
+    assert eng.texts == 1 and eng.cmds == [] and eng.stops == []
     eng.tr.state = "acting"
     sh.own.posted.record("key", 0, 0, "hello wor")
     sh.on_key(K(0, "hello wor"), local=False)                       # fastcu's own chunk, marker lost
@@ -862,25 +844,24 @@ def test_opendives_keys_wait_for_someone_who_is_writing(monkeypatch):
     assert sum(slept) < 0.1
 
 
-def test_the_text_shortcut_can_be_changed_but_not_to_the_other_one(monkeypatch):
+def test_the_menu_has_the_only_shortcut_and_switches_listening(monkeypatch):
     class Key:
+        made = []
+
         def __init__(self, code, flags, does, hotkey_id=1):
-            self.id, self.closed = hotkey_id, False
+            Key.made.append((code, flags))
 
         def register(self):
             return 0
-
-        def close(self):
-            self.closed = True
     monkeypatch.setattr(M, "CarbonHotKey", Key)
     sh, eng, out = _shell()
+    sh.set_tick = lambda fast: None
     sh._shortcut()
-    first = sh.text_hotkey
-    assert (sh.hotkey.id, first.id) == (1, 2)
-    assert "other shortcut" in sh.rebind("ui.text", "ctrl-opt-space") and sh.text_shortcut == "ctrl-opt-t"
-    assert sh.rebind("ui.text", "cmd-shift-k") == "" and sh.text_shortcut == "cmd-shift-k" and first.closed and not sh.hotkey.closed
-    sh.on_key(K(40, "k", M.FLAG_CMD | M.FLAG_SHIFT), local=False)
-    assert eng.texts == 1
+    assert Key.made == [M.parse_shortcut("ctrl-opt-t")]
+    sh.toggle_listen()
+    eng.tr.listening = True
+    sh.toggle_listen()
+    assert eng.cmds == [E.command("listen", on=True), E.command("listen", on=False)]
 
 
 def test_the_drain_timer_slows_down_at_rest_and_speeds_up_for_events():
@@ -909,254 +890,6 @@ def test_a_stale_nothing_to_show_from_the_page_does_not_hide_the_capsule_while_l
     assert M.page_hide_is_stale("listening", True) and M.page_hide_is_stale("acting", False)
     assert M.page_hide_is_stale("idle", True)                       # listening, the state not yet sent
     assert not M.page_hide_is_stale("idle", False) and not M.page_hide_is_stale("stopped", False)
-
-
-def test_the_menu_shortcut_pops_the_menu_up_where_the_menu_bar_item_cannot_be_reached():
-    # a full menu bar hides the item behind the notch: Control-Option-comma is the menu at the pointer (its own id)
-    assert M.parse_shortcut(M.MENU_SHORTCUT) == (43, M.FLAG_CTRL | M.FLAG_OPT)
-    lib, shown = FakeCarbon(), []
-    hk = M.CarbonHotKey(*M.parse_shortcut(M.MENU_SHORTCUT), lambda: shown.append(1), lib=lib, hotkey_id=3)
-    assert hk.register() == 0 and lib.calls[-1][:5] == ("register", 43, 4096 | 2048, 0x66637531, 3)
-    lib.event_id = (M.HOTKEY_SIGNATURE, 3)
-    assert lib.handler(None, None, None) == 0 and shown == [1]
-    lib.event_id = (M.HOTKEY_SIGNATURE, 2)                 # another one's press is not the menu's
-    assert lib.handler(None, None, None) == M.EVENT_NOT_HANDLED and shown == [1]
-    hk.close()
-
-
-# ---------------------------------------------------------------- the hold keys (push to talk)
-
-def test_hold_keys_parse_and_the_hold_itself():
-    """"a hotkey that only listens while i hold the button ... like if just do control option"."""
-    CO = M.FLAG_CTRL | M.FLAG_OPT
-    assert M.parse_hold("ctrl-opt") == CO == M.parse_hold("Control+Option") and M.hold_label("ctrl-opt") == "⌃⌥"
-    for bad in ("ctrl", "ctrl-space", "ctrl-ctrl", ""):
-        with pytest.raises(ValueError):
-            M.parse_hold(bad)
-    h = M.HoldToTalk(CO, delay_s=0.15)
-    assert h.flags(M.FLAG_CTRL, 0.0) is None and not h.waiting          # one of the two: nothing yet
-    assert h.flags(CO, 0.1) is None and h.waiting
-    assert not h.due(0.2, True) and h.due(0.25, True) and not h.due(0.3, True)   # once, after the delay
-    assert h.flags(CO, 0.5) is None                                     # (the other modifier's event: still held)
-    assert h.flags(M.FLAG_OPT, 1.0) == "stop" and h.flags(0, 1.1) is None        # one let go: the command ends
-    # a shortcut is not a hold: the key comes before the delay is over
-    h.flags(CO, 2.0)
-    assert h.key() is None and not h.due(2.5, True)
-    assert h.flags(0, 2.6) is None
-    # ... or after it: the listening this hold started is given back
-    h.flags(CO, 3.0)
-    assert h.due(3.2, True) and h.key() == "cancel" and h.flags(0, 3.5) is None
-    # nothing to listen with (no microphone in this run): the hold does nothing, its release stops nothing
-    h.flags(CO, 4.0)
-    assert not h.due(4.2, False) and not h.due(4.4, True) and h.flags(0, 4.5) is None
-    # listening is already on (the shortcut left it on): the hold takes it over, the release ends the command
-    h.flags(CO, 4.6)
-    assert h.due(4.8, False, takeover=True) and h.took and h.flags(0, 4.9) == "stop" and not h.took
-    # ... and a key while it has taken over gives the listening back as it was
-    h.flags(CO, 4.91)
-    assert h.due(4.95 + 0.15, False, takeover=True) and h.key() == "restore" and h.flags(0, 4.99 + 0.2) is None
-    # a third modifier is not the hold
-    assert h.flags(CO | M.FLAG_SHIFT, 5.0) is None and not h.waiting
-    assert h.key() is None                                              # keys while nothing is held: nothing
-
-
-class FakeFlags(FakeNSEvent):
-    def __init__(self, flags, mark=0):
-        super().__init__(M.EV_FLAGS_CHANGED, 0, flags)
-        self.mark = mark
-
-    def CGEvent(self):
-        return {"mark": self.mark}
-
-
-def _hold_shell(monkeypatch):
-    eng, out = FakeEngine(), queue.Queue()
-    eng.voice, eng.listens = object(), []
-
-    def listen(on, flush=False, tail_s=0.0, held=False):
-        if on and held:                                    # a hold starts on the first block of audio
-            eng.cmds.append(E.command("listen", on=True))
-        elif on:
-            eng.unheld = getattr(eng, "unheld", 0) + 1     # the shortcut took the hold's listening over
-        else:
-            eng.listens.append((on, flush, tail_s))
-        eng.tr.listening = on
-    eng.listen = listen
-    eng.primes = []
-    eng.prime = lambda: eng.primes.append("open")
-    eng.unprime = lambda: eng.primes.append("close")
-    command = eng.command
-
-    def cmd(c):
-        command(c)
-        if c.get("cmd") == "listen":
-            eng.tr.listening = c["on"]
-    eng.command = cmd
-    sh = M.Shell(eng, out, hold="ctrl-opt")
-    sh.AppKit, sh.Quartz = FakeAppKit, FakeQuartz
-    sh.views = {"hud": FakeView(), "ring": FakeView()}
-    sh.queues = {"hud": M.PageQueue(), "ring": M.PageQueue()}
-    sh.panel, sh.hud, sh.ring = FakePanel(sh), sh.views["hud"], FakeRing()
-    sh.update_menu = lambda: None
-    sh.set_tick = lambda fast: None
-    now = [100.0]
-    monkeypatch.setattr(M.time, "monotonic", lambda: now[0])
-    return sh, eng, now
-
-
-def test_shell_listens_while_control_option_is_held_and_ends_the_command_on_release(monkeypatch):
-    sh, eng, now = _hold_shell(monkeypatch)
-    CO = M.FLAG_CTRL | M.FLAG_OPT
-    sh.on_flags(FakeFlags(M.FLAG_CTRL))
-    sh.on_flags(FakeFlags(CO))
-    assert eng.primes == ["open"]                          # the microphone opens at once (it takes a moment)
-    sh.drain()
-    assert eng.cmds == []                                  # not yet: it may be Control-Option-Space
-    now[0] += 0.2
-    sh.drain()
-    assert eng.cmds == [E.command("listen", on=True)]      # held alone: listening
-    sh.drain()
-    assert len(eng.cmds) == 1
-    now[0] += 2.0
-    assert MO.MODS_HELD.is_set()                           # typing and clicks wait for the release
-    sh.on_flags(FakeFlags(M.FLAG_CTRL))                    # Option let go
-    assert eng.listens == [(False, True, M.HOLD_TAIL_S)]   # the command ends: last words through, then off
-    assert not MO.MODS_HELD.is_set()
-    sh.on_flags(FakeFlags(0))
-    assert len(eng.listens) == 1 and eng.primes == ["open"]   # the hold took the open microphone over
-    # a quick tap of the two keys: opened, and closed again
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 0.05
-    sh.on_flags(FakeFlags(0))
-    assert eng.primes == ["open", "open", "close"] and len(eng.cmds) == 1
-    now[0] += 1.0
-    # fastcu's own events never count
-    sh.on_flags(FakeFlags(CO, mark=SYNTHETIC_MARK))
-    now[0] += 1.0
-    sh.drain()
-    assert len(eng.cmds) == 1
-
-
-def test_a_shortcut_with_the_hold_keys_is_not_a_hold(monkeypatch):
-    sh, eng, now = _hold_shell(monkeypatch)
-    CO = M.FLAG_CTRL | M.FLAG_OPT
-    # Control-Option-Space, pressed quickly: the toggle as before, and letting go stops nothing
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 0.05
-    sh.on_shortcut("hot key")
-    assert eng.cmds == [E.command("listen", on=True)]
-    assert eng.primes == ["open", "close"]                 # opened for a hold that was a shortcut: closed
-    now[0] += 1.0
-    sh.drain()
-    sh.on_flags(FakeFlags(0))
-    assert eng.listens == [] and eng.tr.listening
-    # ... pressed again, slowly, to stop: the hold takes the listening over for a moment, the shortcut gives it
-    # back and stops it as always; letting the keys go then ends nothing
-    now[0] += 1.0
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 0.3
-    sh.drain()
-    assert eng.cmds[-1] == E.command("listen", on=True) and len(eng.cmds) == 2 and sh.hold.took
-    sh.on_shortcut("hot key")
-    assert eng.stops == ["shortcut"] and eng.unheld == 1
-    sh.on_flags(FakeFlags(0))
-    assert eng.listens == []
-    eng.tr.listening = False
-    eng.cmds.pop()
-    eng.unheld = 0
-    # Control-Option-Space, pressed slowly: the hold had started listening; the shortcut keeps it on
-    now[0] += 1.0
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 0.3
-    sh.drain()
-    assert eng.cmds[-1] == E.command("listen", on=True) and len(eng.cmds) == 2
-    sh.on_shortcut("hot key")
-    sh.on_flags(FakeFlags(0))
-    assert len(eng.cmds) == 2 and eng.listens == [] and eng.stops == ["shortcut"] and eng.tr.listening
-    assert eng.unheld == 1                                 # ... as its own: a pause ends a command again
-    eng.tr.listening = False
-    # another app's Control-Option key while the hold listens: given back
-    now[0] += 1.0
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 0.3
-    sh.drain()
-    assert eng.tr.listening
-    sh.on_key(FakeKey(123, "", CO, 0), local=False)
-    assert eng.cmds[-1] == E.command("listen", on=False)
-    sh.on_flags(FakeFlags(0))
-    assert eng.listens == []
-    # no hold keys asked for: no such thing
-    assert M.Shell(FakeEngine(), queue.Queue()).hold is None
-
-
-def test_the_hold_keys_never_open_the_microphone_in_text_mode(monkeypatch):
-    sh, eng, now = _hold_shell(monkeypatch)
-    CO = M.FLAG_CTRL | M.FLAG_OPT
-    sh.on_flags(FakeFlags(CO))                             # Control-Option-T: opened ahead for a hold, closed again
-    sh.on_text()
-    assert eng.primes == ["open", "close"] and eng.texts == 1
-    sh.on_flags(FakeFlags(0))
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 1.0
-    sh.drain()
-    sh.on_flags(FakeFlags(0))
-    assert eng.primes == ["open", "close"] and eng.cmds == [] and eng.listens == []
-
-
-def test_a_hold_takes_over_listening_that_is_already_on(monkeypatch):
-    """Lines said while holding Control-Option came out in pieces, cut at every
-    pause, because listening had been left on (the shortcut) when the keys went down. The hold now takes the
-    listening over: no pause ends the command, the release does, and listening goes off."""
-    sh, eng, now = _hold_shell(monkeypatch)
-    CO = M.FLAG_CTRL | M.FLAG_OPT
-    eng.tr.listening = True                                # left on by Control-Option-Space
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 0.3
-    sh.drain()
-    assert eng.cmds == [E.command("listen", on=True)] and sh.hold.took       # (the fake's mark of listen(held=True))
-    assert eng.primes == []                                # the microphone is open already: nothing to prime
-    sh.on_flags(FakeFlags(0))
-    assert eng.listens == [(False, True, M.HOLD_TAIL_S)] and not eng.tr.listening
-    # another app's Control-Option key while it has taken over: listening is as it was (on, a pause ends a command)
-    eng.tr.listening = True
-    now[0] += 1.0
-    sh.on_flags(FakeFlags(CO))
-    now[0] += 0.3
-    sh.drain()
-    sh.on_key(FakeKey(123, "", CO, 0), local=False)
-    assert eng.unheld == 1 and eng.tr.listening
-    sh.on_flags(FakeFlags(0))
-    assert len(eng.listens) == 1
-
-
-def test_posting_waits_while_the_hold_keys_are_down():
-    """What is typed or clicked while Control and Option are physically down could arrive with them."""
-    assert MO.wait_mods_released() == 0.0                  # not held: no wait at all
-    t, slept = [0.0], []
-
-    def sleep(s):
-        slept.append(s)
-        t[0] += s
-        if t[0] >= 0.5:
-            MO.MODS_HELD.clear()                           # the shell saw the release
-    MO.MODS_HELD.set()
-    assert 0.5 <= MO.wait_mods_released(clock=lambda: t[0], sleep=sleep) < 0.6
-
-    class Q:                                               # the system says: nothing is held (a release not seen)
-        @staticmethod
-        def CGEventSourceFlagsState(which):
-            assert which == 1
-            return 1 << 17                                 # Shift alone is not the hold
-    MO.MODS_HELD.set()
-    t[0] = 0.0
-    assert MO.wait_mods_released(Q, clock=lambda: t[0], sleep=lambda s: None) == 0.0 and not MO.MODS_HELD.is_set()
-    MO.MODS_HELD.set()                                     # never let go: posted anyway after the limit
-    t[0] = 0.0
-
-    def tick(s):
-        t[0] += s
-    assert MO.wait_mods_released(clock=lambda: t[0], sleep=tick) >= MO.MODS_WAIT_S
-    MO.MODS_HELD.clear()
 
 
 def test_the_menu_bar_status_dot_and_the_dock_icon():

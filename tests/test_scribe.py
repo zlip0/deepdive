@@ -196,11 +196,11 @@ def test_noise_that_is_no_speech_is_an_empty_command_not_a_failure(made):
 def test_nothing_leaves_the_mac_before_opendive_listens(made):
     on = [False]
     rec, srv, said, _ = made(may_send=lambda: on[0])
-    assert listen(rec, SAY) == []                                  # the hold keys were a shortcut
+    assert listen(rec, SAY) == []                                  # not listening
     time.sleep(0.05)
     assert srv.requests == [] and said == []
     li = V.Listener(rec, eos_ms=240, vad=lambda b: bool(np.abs(b).max() > 0.1))
-    for b in [LOUD] * 5:                                           # ... it was a hold: what was said meanwhile counts
+    for b in [LOUD] * 5:                                           # it began just before listening did: that counts
         li.push(b)
     on[0] = True
     for b in [LOUD] * 20 + [QUIET] * 5:

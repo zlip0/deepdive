@@ -220,8 +220,7 @@ class SettingsWindow:
 
     def closed(self) -> None:
         """The window went away (its close button, Cmd-W or close()): the app that was in front gets the
-        keyboard back, and a shortcut being recorded is let go."""
-        self.shell.pause_shortcuts(False)
+        keyboard back."""
         prev, self.front_before = self.front_before, None
         if prev is not None and not bool(prev.isTerminated()):
             try:

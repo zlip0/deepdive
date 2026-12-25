@@ -3,7 +3,7 @@
     plan = hands.click(front, frame, "the Send button")      # nothing has happened yet
     result = hands.execute(plan, dry_run=False)
 
-A Plan says what it would do, for the card, the ring and the log; `run` does it. Nothing here knows any app by name: what
+A Plan says what it would do, for the card and the log; `run` does it. Nothing here knows any app by name: what
 an app is (a web browser, one that runs commands) is asked of macOS, and what an element is, of the element.
 """
 from __future__ import annotations
@@ -43,7 +43,7 @@ class Plan:
     what: str                             # for the log, in detail
     app: str = ""                         # the app it acts on, for the allow-list ("web" for a website)
     run: Callable[[], Result] | None = None
-    rect: tuple | None = None             # where on the screen (x, y, w, h), for the ring
+    rect: tuple | None = None             # where on the screen (x, y, w, h), for the log
 
     def done(self, note: str = "") -> Result:
         return Result(DONE, self.what, note=note)

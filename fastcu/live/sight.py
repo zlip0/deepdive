@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import queue
 import re
 import threading
 import time
@@ -308,6 +309,31 @@ def read_thought(text: str, who: str = "Reasoning") -> Thought:
                    *(" ".join(str(d.get(k) or "").split())[:400] for k in ("say", "ask", "now", "later", "did", "heard")))
 
 
+def _unless_stopped(session, complete, *question) -> str:
+    """The model's answer. A stop does not wait for it: it may still come, and nobody reads it then."""
+    if session.stop_gate is None:
+        return complete(*question)
+    if session.stopped:
+        return ""                                  # nothing more is sent
+    came: queue.Queue = queue.Queue()
+
+    def run():
+        try:
+            came.put((complete(*question), None))
+        except Exception as e:                     # noqa: BLE001 - raised below, where the answer is waited for
+            came.put((None, e))
+    threading.Thread(target=run, name="fastcu-think", daemon=True).start()
+    while not session.stopped:
+        try:
+            text, error = came.get(timeout=0.05)
+        except queue.Empty:
+            continue
+        if error is not None:
+            raise error
+        return text
+    return ""
+
+
 # ------------------------------------------------------------------ one command, from what was said to what was done
 
 class Pilot:
@@ -334,13 +360,15 @@ class Pilot:
 
     def run(self, said: str, session, whole: bool = False) -> str:
         """One command: DONE | UNFINISHED | IGNORED | FAILED | STOPPED. whole: it was unfinished, and no more words came.
-        Whoever holds the talk keys or types talks to OpenDive, and has finished when they let go."""
+        Whoever types talks to OpenDive, and has finished."""
         try:
             shot = self._look(session)
             session.texts.request += 1
             self.asked, self.caret, self.back = said, False, False
-            return self._reason(said, session, shot, hear=not (session.held_listen or session.wrote), whole=whole)
+            return self._reason(said, session, shot, hear=not session.wrote, whole=whole)
         except Trouble as e:
+            if session.stopped:
+                return STOPPED
             session.reply(PROBLEM, f"{e.who} can't be used.", str(e))
             return FAILED
 
@@ -749,9 +777,11 @@ class Pilot:
         self.turns += 1
         t = time.perf_counter()
         try:
-            text = self._thinking(session, complete, think(hear), user, (prior.jpeg, shot.jpeg) if prior else shot.jpeg)
+            text = self._thinking(session, _unless_stopped, session, complete, think(hear), user, (prior.jpeg, shot.jpeg) if prior else shot.jpeg)
         except ModelError as e:
             raise Trouble(name, _sentence(str(e))) from None
+        if session.stopped:
+            return Thought()                       # nobody waits for it any more
         th = read_thought(text, name)
         th.steps = [self._picked(s, controls, shot) for s in th.steps]
         ms = round((time.perf_counter() - t) * 1000, 1)

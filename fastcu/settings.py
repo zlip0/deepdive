@@ -13,9 +13,6 @@
 
     [ui]
     mode = "act"               # "show": say what would be done, and do nothing
-    shortcut = "ctrl-opt-space"   # listen on / off
-    hold = "ctrl-opt"          # hold these to talk ("none": off)
-    text = "ctrl-opt-t"        # text mode
 
 The file never holds a secret: a setting that looks like one is refused. API keys are in the macOS Keychain
 (fastcu/keychain.py) or the environment. What the file holds that this version doesn't know or allow stays in it and is not
@@ -36,7 +33,6 @@ OFF = "off"
 THINKING = (OFF, "low", "high", "max")
 SCRIBE_MODEL = "scribe_v3_live"
 ACT, SHOW = "act", "show"
-SHORTCUT, HOLD, TEXT_SHORTCUT = "ctrl-opt-space", "ctrl-opt", "ctrl-opt-t"
 
 # key -> (default, kind, check)
 SCHEMA: dict[str, tuple] = {
@@ -48,9 +44,6 @@ SCHEMA: dict[str, tuple] = {
     "handoff.ask_first": (False, bool, None),
     "speech.scribe_model": (SCRIBE_MODEL, str, None),
     "ui.mode": (ACT, str, (ACT, SHOW)),
-    "ui.shortcut": (SHORTCUT, str, None),
-    "ui.hold": (HOLD, str, None),
-    "ui.text": (TEXT_SHORTCUT, str, None),
 }
 SECRET_WORDS = ("key", "secret", "token", "password", "credential")
 
@@ -107,7 +100,7 @@ def parse_value(key: str, value, where: str):
         raise SettingsError(f"{where}: {key} must be one of {', '.join(check)}, got {v!r}")
     if isinstance(check, tuple) and kind in (int, float) and not (check[0] <= v <= check[1]):
         raise SettingsError(f"{where}: {key} must be between {check[0]} and {check[1]}, got {v!r}")
-    if key in ("speech.scribe_model", "ui.shortcut", "ui.text") and not v:
+    if key == "speech.scribe_model" and not v:
         raise SettingsError(f"{where}: {key} must not be empty")
     return v
 

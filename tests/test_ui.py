@@ -11,7 +11,7 @@ import pytest
 
 from fastcu.live import hands as H
 from fastcu.live import session as SE
-from fastcu.live.speech import END, FORGET, KEEP, STOP, TYPED, WORD, WordEvent
+from fastcu.live.speech import END, KEEP, STOP, TYPED, WORD, WordEvent
 from fastcu.ui import events as E
 from fastcu.ui import labels as L
 from fastcu.ui.engine import Engine, Translator
@@ -231,24 +231,11 @@ def test_a_record_that_cannot_be_shown_never_takes_the_session_down():
 
 # ---------------------------------------------------------------- listening
 
-class Ear:
-    """What the engine tells the listener (fastcu.live.voice.Listener)."""
-
-    def __init__(self):
-        self.begun = 0
-
-    def begin(self):
-        self.begun += 1
-
-    def unhold(self):
-        pass
-
-
 class FakeVoice:
     """Reports a level per block of sound and hears two words (fastcu.live.voice.VoiceSource)."""
 
     def __init__(self):
-        self.audio, self.listener, self.on_level, self.go = type("A", (), {"closed": True, "close": lambda s: None})(), Ear(), None, threading.Event()
+        self.audio, self.on_level, self.go = type("A", (), {"closed": True, "close": lambda s: None})(), None, threading.Event()
 
     def events(self):
         self.go.wait(5)
@@ -316,7 +303,7 @@ def test_text_mode_keeps_what_is_known_until_stop():
     eng.listen(True)                                              # and back to talking
     assert tr.listening and not tr.texting and drained(eng) == []
     eng.stop("esc esc", end=False)                                # while listening it is over, as ever
-    assert not tr.listening and drained(eng) == [(FORGET, ""), (STOP, "")]
+    assert not tr.listening and drained(eng) == [(STOP, "")]
     eng.text()
     eng.command(E.command("stop"))
     assert not tr.texting and drained(eng) == [(STOP, "")]
@@ -354,7 +341,7 @@ def test_the_microphone_is_open_only_while_listening():
 
     class Voice:
         def __init__(self):
-            self.audio, self.listener, self.open_now = Audio(), Ear(), False
+            self.audio, self.open_now = Audio(), False
 
         def events(self):
             self.audio.opened += 1
@@ -378,9 +365,9 @@ def test_the_microphone_is_open_only_while_listening():
         return False
     eng.listen(True)
     assert until(lambda: v.open_now)
-    eng.listen(False)
+    eng.command(E.command("listen", on=False))
     assert until(lambda: not v.open_now) and until(lambda: not eng._voice_thread.is_alive())   # closed
-    assert eng.inbox.get_nowait().kind == FORGET                                      # and what was asked is over
+    assert eng.inbox.get_nowait().kind == STOP                                      # and what was asked is over
     eng.listen(True)
     assert until(lambda: v.open_now) and v.audio.opened == 2                          # and opened again
     eng.listen(False)
@@ -388,203 +375,114 @@ def test_the_microphone_is_open_only_while_listening():
     eng.close()
 
 
-def test_a_flushing_stop_lets_the_last_words_through_before_listening_goes_off():
-    """The hold keys let go (fastcu.ui.mac.HoldToTalk): the command ends there. The words the recogniser still
-    held come through, then the end, then listening goes off; a plain listen(False) drops them."""
-    sess, tr, _ = parts()
-    pause = threading.Event()
+class Mic:
+    """A microphone that hears what it is told (`said`) and, like Scribe, has a last word when it closes (`late`)."""
 
-    class Audio:
-        closed = False
+    def __init__(self, late=""):
+        self.audio, self.said, self.late, self.opened = type("A", (), {"closed": True, "close": lambda s: setattr(s, "closed", True)})(), queue.Queue(), late, 0
 
-        def close(self):
-            self.closed = True
-
-    class Voice:                                   # holds its last word until the microphone closes
-        def __init__(self):
-            self.audio, self.listener, self.said = Audio(), Ear(), False
-
-        def events(self):
-            if not self.said:
-                self.said = True
-                yield WordEvent(WORD, "open")
-            while not self.audio.closed:
-                pause.wait(0.01)
-            yield WordEvent(WORD, "notes")
+    def events(self):
+        self.opened += 1
+        while not self.audio.closed:
+            try:
+                yield self.said.get(timeout=0.005)
+            except queue.Empty:
+                pass
+        if self.late:
+            time.sleep(0.05)
+            yield WordEvent(WORD, self.late)
             yield WordEvent(END)
-    v = Voice()
-    eng = Engine(sess, tr, voice=v)
-    got = []
-    put = eng.inbox.put
-    eng.inbox.put = lambda e: (got.append(e), put(e))
 
-    def until(f):
-        for _ in range(300):
-            if f():
-                return True
-            pause.wait(0.01)
-        return False
-    eng.listen(True)
-    assert until(lambda: [e.text for e in got if e.kind == WORD] == ["open"])
-    eng.listen(False, flush=True, tail_s=0.05)
-    assert tr.listening and not v.audio.closed                         # the tail: still open
-    assert until(lambda: not tr.listening)
-    assert [(e.kind, e.text) for e in got] == [(WORD, "open"), (WORD, "notes"), (END, "")] or \
-        [(e.kind, e.text or "") for e in got] == [(WORD, "open"), (WORD, "notes"), (END, "")]
-    # pressed again inside the tail: listening simply goes on
-    v.said, v.audio.closed = True, False
-    got.clear()
-    eng.listen(True)
-    assert until(lambda: eng._voice_thread.is_alive())
-    eng.listen(False, flush=True, tail_s=0.2)
-    eng.listen(True)
-    pause.wait(0.4)
-    assert tr.listening and not v.audio.closed and got == []
-    # a plain stop drops what was held
-    eng.listen(False)
-    assert until(lambda: not eng._voice_thread.is_alive())
-    assert not tr.listening and [e for e in got if e.kind == WORD] == []
+
+def soon(f):
+    t = time.monotonic()
+    while time.monotonic() - t < 3:
+        if f():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def quiet(seen, seconds=0.3):
+    """What the interface was told by now, once nothing more comes."""
+    got = []
+    while True:
+        try:
+            got.append(seen.get(timeout=seconds))
+        except queue.Empty:
+            return got
+
+
+@pytest.mark.parametrize("said", ["slow thing", "open", ""])
+def test_stop_listening_ends_everything_at_once_and_the_orb_does_not_come_back(said):
+    """In the middle of a task, of a sentence, or of nothing."""
+    sess, tr, seen = parts()
+    v = Mic(late="notes")
+    eng = Engine(sess, tr, voice=v)
+    eng.start()
+    eng.command(E.command("listen", on=True))
+    for w in said.split():
+        v.said.put(WordEvent(WORD, w))
+    if "slow" in said:
+        v.said.put(WordEvent(END))
+        assert sess.pilot.entered.wait(5)
+    elif said:
+        until(seen, lambda e: e["type"] == "word")
+    t = time.monotonic()
+    eng.command(E.command("listen", on=False))
+    until(seen, lambda e: e["type"] == "state" and e["state"] == "stopped", timeout=1)
+    assert time.monotonic() - t < 0.5 and not tr.listening
+    sess.pilot.release.set()
+    states = [e["state"] for e in quiet(seen) if e["type"] == "state"]
+    assert set(states) <= {"stopped", "idle"} and tr.state == "idle"             # never "listening" or "thinking" again
+    assert sess.pilot.done == [] and sess.story == [] and not eng.gate.closed    # half a sentence is not acted on, and all is forgotten
+    eng.command(E.command("listen", on=True))                                    # and it starts anew
+    v.said.put(WordEvent(WORD, "calendar")), v.said.put(WordEvent(END))
+    assert soon(lambda: sess.pilot.done == ["calendar"])
     eng.close()
 
 
-def test_the_microphone_opens_when_the_hold_keys_go_down_and_nothing_is_heard_until_the_hold():
-    """The microphone takes about 0.2 s to open: it opens while the hold waits to see whether a shortcut
-    follows (prime), nothing it hears is passed on, and a shortcut closes it again (unprime) with nothing kept."""
-    sess, tr, _ = parts()
-    pause = threading.Event()
-
-    class Audio:
-        closed = True
-
-        def close(self):
-            self.closed = True
-
-    class Voice:
-        def __init__(self):
-            self.audio, self.listener, self.opened, self.said = Audio(), Ear(), 0, []
-
-        def events(self):
-            self.opened += 1
-            k = 0
-            while not self.audio.closed:
-                if k < len(self.said):
-                    yield WordEvent(WORD, self.said[k])
-                    k += 1
-                pause.wait(0.005)
-            yield WordEvent(END)
-    v = Voice()
+def test_what_was_heard_before_a_stop_is_no_part_of_the_next_listening():
+    """Listening is back on while the microphone still closes: its last words are of before."""
+    sess, tr, seen = parts()
+    v = Mic(late="old")
     eng = Engine(sess, tr, voice=v)
-    got = []
-    put = eng.inbox.put
-    eng.inbox.put = lambda e: (got.append(e), put(e))
-
-    def until(f):
-        for _ in range(400):
-            if f():
-                return True
-            pause.wait(0.005)
-        return False
-    # the keys go down: the microphone opens, listening is still off, the listener was not told to start
-    eng.prime()
-    assert until(lambda: v.opened == 1) and not tr.listening and v.listener.begun == 0 and not v.audio.closed
-    eng.prime()                                    # again: nothing more
-    v.said.append("early")                         # heard before the hold began: dropped
-    pause.wait(0.03)
-    assert got == []
-    # it is a hold: the same opening goes on, and what is heard from now on comes through
-    eng.listen(True, held=True)
-    assert tr.listening and v.listener.begun == 1 and v.opened == 1
-    v.said.append("open")
-    assert until(lambda: [e.text for e in got if e.kind == WORD] == ["open"])
-    eng.unprime()                                  # too late to matter: the hold has it
-    assert tr.listening and not v.audio.closed
-    eng.listen(False, flush=True)
-    assert until(lambda: not tr.listening) and until(lambda: not eng._voice_thread.is_alive())
-    # the keys go down and a shortcut follows: the microphone closes again, nothing was heard or kept
-    n = len(got)
-    v.said = []
-    eng.prime()
-    assert until(lambda: v.opened == 2)
-    v.said.append("noise")
-    pause.wait(0.03)
-    eng.unprime()
-    assert v.audio.closed and not tr.listening
-    assert until(lambda: not eng._voice_thread.is_alive()) and len(got) == n
+    eng.start()
+    eng.listen(True)
+    assert soon(lambda: v.opened == 1)
+    eng.stop("stop listening")
+    eng.listen(True)
+    assert soon(lambda: v.opened == 2) and tr.listening
+    v.said.put(WordEvent(WORD, "new")), v.said.put(WordEvent(END))
+    assert soon(lambda: sess.pilot.done) and sess.pilot.done == ["new"]
     eng.close()
 
 
-def test_a_hold_right_after_a_release_is_not_lost_and_a_hold_starts_on_the_first_block():
-    """The microphone was still closing when the next hold began: the voice thread opens it again itself."""
+def test_what_still_waited_when_it_was_stopped_is_dropped():
     sess, tr, _ = parts()
-    pause = threading.Event()
-    slow = threading.Event()                       # closing the microphone takes a while
-
-    class Audio:
-        closed = False
-
-        def close(self):
-            self.closed = True
-
-    class Voice:
-        def __init__(self):
-            self.audio, self.listener, self.opened = Audio(), Ear(), 0
-
-        def events(self):
-            self.opened += 1
-            n = self.opened
-            yield WordEvent(WORD, f"word{n}")
-            while not self.audio.closed:
-                pause.wait(0.005)
-            slow.wait(0.3)                         # ... longer than the next hold waits
-            yield WordEvent(END)
-    v = Voice()
-    eng = Engine(sess, tr, voice=v)
-    got = []
-    put = eng.inbox.put
-    eng.inbox.put = lambda e: (got.append(e), put(e))
-
-    def until(f):
-        for _ in range(400):
-            if f():
-                return True
-            pause.wait(0.005)
-        return False
-    eng.listen(True, held=True)
-    assert v.listener.begun == 1
-    assert until(lambda: len(got) == 1)
-    eng.listen(False, flush=True)                  # let go ...
-    eng.listen(True, held=True)                    # ... and held again at once: returns without waiting
-    assert tr.listening and v.listener.begun == 2
-    assert until(lambda: v.opened == 2) and until(lambda: [e.text for e in got if e.kind == WORD] == ["word1", "word2"])
-    # the close of the first opening clears the listener's hold (Listener.close): the reopening sets it again,
-    # or a pause would end the second command
-    assert v.listener.begun == 3
-    assert tr.listening
-    eng.listen(False, flush=True)
-    assert until(lambda: not tr.listening) and until(lambda: not eng._voice_thread.is_alive())
-    assert [e.kind for e in got].count(END) == 2   # each command got its end
-    eng.close()
+    eng = Engine(sess, tr)
+    say(eng, "open notes"), eng.inbox.put(WordEvent(TYPED, "open mail"))
+    eng.stop("stop")
+    eng.inbox.put(None)
+    sess.run(eng)
+    assert sess.pilot.done == [] and not eng.gate.closed and tr.state == "idle"
 
 
 # ---------------------------------------------------------------- the start options and the pages' files
 
 def test_how_the_app_is_started(monkeypatch):
     import opendive.__main__ as M
-    from fastcu import settings as S
     from fastcu.live import __main__ as cli
     seen = []
     ap = cli.build_parser()
-    d = S.load(None, env={"FASTCU_SETTINGS": "/nonexistent/s.toml"}).values
-    assert cli.shortcuts(ap.parse_args(["--ui"]), d) == {"shortcut": "ctrl-opt-space", "hold": "ctrl-opt", "text": "ctrl-opt-t"}
-    assert cli.shortcuts(ap.parse_args(["--ui", "--ui-hold", "none"]), d)["hold"] == ""
-    assert cli.shortcuts(ap.parse_args(["--ui", "--ui-shortcut", "cmd-shift-l"]), d)["shortcut"] == "cmd-shift-l"
+    assert ap.parse_args(["--ui", "--ui-listen"]).ui_listen
     monkeypatch.setattr(M, "main", lambda argv, **kw: seen.append(argv) or 0)
     assert M.run([]) == 0 and M.run(["--no-voice"]) == 0
     assert "--ui" in seen[0] and "--voice" in seen[0] and "--ui" in seen[1] and "--voice" not in seen[1]
 
 
 def test_the_pages_load_nothing_from_elsewhere():
-    for name in ("index.html", "ring.html"):
+    for name in ("index.html",):
         html = open(os.path.join(HUD, name), encoding="utf-8").read()
         assert "connect-src 'none'" in html and "style-src 'self'" in html and "<style" not in html and " style=" not in html
         for f in re.findall(r'(?:src|href)="([^"]+)"', html):

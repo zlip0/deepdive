@@ -16,7 +16,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from .speech import ANSWER, BROKEN, END, FORGET, KEEP, REVISE, STOP, TYPED, WORD, WordEvent
+from .speech import ANSWER, BROKEN, END, KEEP, REVISE, STOP, TYPED, WORD, WordEvent
 from .texts import Texts
 from .trace import Trace
 from .words import LEAD, filler, noise, plain
@@ -85,7 +85,6 @@ class Heard:
             return ""
         if ev.kind == STOP:
             self.stopped = True
-        if ev.kind in (STOP, FORGET):
             self.later.append(ev)
             return ""
         if ev.kind == TYPED:
@@ -167,7 +166,6 @@ class Session:
         self.did: list = []                      # what the pilot did for the command it is on, a line for each step
         self.story: list[dict] = []              # {"asked", "done"} or {"overheard"}: all since listening began, in memory only
         self.texts = Texts()                     # what fields held before OpenDive changed them; in memory only
-        self.held_listen = False                 # the talk keys are down: letting go ends the command, no pause does
         self.hold_token = 0
         self._reset()
 
@@ -234,6 +232,8 @@ class Session:
                 self.on_event(ev)
 
     def on_event(self, ev) -> None:
+        if self.stopped and getattr(ev, "kind", "") != STOP:
+            return                                     # it was said, typed or waited for before the stop, which is on its way
         if isinstance(ev, _HoldOver):
             self._hold_over(ev)
         elif ev.kind == WORD:
@@ -244,8 +244,6 @@ class Session:
             self.drop("stop")
             if ev.text != KEEP:
                 self.forget()
-        elif ev.kind == FORGET:
-            self.forget()
         elif ev.kind == TYPED:
             self.typed(ev.text)
         elif ev.kind == END and ev.text == BROKEN:     # the speech model failed (that was said): half a command is none
@@ -330,7 +328,7 @@ class Session:
         self.hold_token += 1
         self.did = []
         how = self.pilot.run(said, self)
-        if how == UNFINISHED and not self.held_listen and self.holds < HOLDS:
+        if how == UNFINISHED and self.holds < HOLDS:
             return self._hold(said)
         self._over(said, how, "Say it again in one go.")
 

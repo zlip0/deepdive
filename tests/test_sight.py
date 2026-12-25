@@ -1190,12 +1190,39 @@ def test_half_a_sentence_waits_and_is_asked_about_when_no_more_comes(mac, monkey
         assert len(r.thought) == 2 and r.said() == [] and r.s.story == [{"overheard": "the next generation"}] and r.s.words == []
 
 
-def test_whoever_holds_the_talk_keys_is_not_asked_whether_it_was_meant(mac, monkeypatch):
-    monkeypatch.setattr(S, "REPLY_S", 0.05)
-    r = on_button(mac, {"ask": "What should I type?"})
-    r.s.held_listen = True
-    r.say("type")
-    assert r.thought[0][1] == S.think() and r.said()[0][1] == "What should I type?"
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_stop_does_not_wait_for_the_model_and_its_late_answer_does_nothing(mac, fails):
+    asked, go = threading.Event(), threading.Event()
+
+    def slow():
+        asked.set()
+        assert go.wait(10)
+        return RuntimeError("the connection broke") if fails else {"plan": "p", "steps": [press("cmd-n")]}
+    r = Run(mac, [slow], engine=True)
+    r.engine.inbox = r.s.events = r.events
+    done = threading.Thread(target=lambda: r.say("new note"))
+    done.start()
+    assert asked.wait(5)
+    t = time.monotonic()
+    r.engine.stop("stop listening")
+    done.join(5)
+    assert not done.is_alive() and time.monotonic() - t < 0.5            # the model has still not answered
+    go.set()
+    time.sleep(0.1)
+    assert r.said() == [] and len(r.thought) == 1 and mac.events == []
+
+
+def test_a_stop_while_the_picture_is_taken_sends_nothing(mac, monkeypatch):
+    r = Run(mac, [{"plan": "p"}], engine=True)
+    look = S.Pilot._look
+
+    def stopped(self, session, commands=True):
+        shot = look(self, session, commands)
+        r.engine.gate.close("stop listening")
+        return shot
+    monkeypatch.setattr(S.Pilot, "_look", stopped)
+    r.say("new note")
+    assert r.thought == [] and r.said() == [] and mac.events == []
 
 
 def test_the_click_goes_where_the_model_pointed_or_nowhere(mac):

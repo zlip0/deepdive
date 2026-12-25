@@ -3,9 +3,8 @@
     word    a word, in order, each once
     revise  voice, right before `end`: the utterance as it was finally read
     end     a pause. BROKEN: the speech model failed during it, its words are not a command
-    stop    drop everything at once
+    stop    drop everything at once, and forget what was asked and done so far (KEEP: do not forget it)
     answer  a click on a question's own button: "yes" | "no"
-    forget  listening was switched off: what was asked and done so far is over
     typed   text mode: a whole request, written instead of said
 """
 from __future__ import annotations
@@ -14,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator, Protocol
 
-WORD, END, STOP, FORGET, TYPED = "word", "end", "stop", "forget", "typed"
+WORD, END, STOP, TYPED = "word", "end", "stop", "typed"
 KEEP = "keep"         # the text of a `stop`: what was asked and done so far stays known
 BROKEN = "broken"     # the text of an `end`: the speech model failed during this utterance, its words are not a command
 ANSWER = "answer"     # a click on the question's own button: "yes" | "no" (text)
@@ -23,7 +22,7 @@ REVISE = "revise"     # voice, right before `end`: the command's words as the re
 
 @dataclass
 class WordEvent:
-    kind: str                     # word | end | stop | revise | answer | forget | typed
+    kind: str                     # word | end | stop | revise | answer | typed
     text: str = ""
     t: float = field(default_factory=time.monotonic)
 

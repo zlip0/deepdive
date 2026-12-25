@@ -396,18 +396,7 @@ class Listener:
         self.last_speech_t = 0.0
         self.hyp: list[tuple[str, float]] = []
         self.utterances = 0
-        self.forced = False                     # begin(): the next block starts an utterance whatever its level
-        self.held = False                       # begin(): no end of speech at a pause; the close ends the command
         self.rewrite = None                     # optional: [(word, conf)] -> [(word, conf)]
-
-    def begin(self) -> None:
-        """The speaker is talking now (the hold keys went down): do not wait for the level detector, and the
-        command ends when the keys are let go (the microphone closes), not at a pause."""
-        self.forced = self.held = True
-
-    def unhold(self) -> None:
-        """Listening goes on without the hold keys (the start / stop shortcut): a pause ends a command again."""
-        self.forced = self.held = False
 
     @property
     def now(self) -> float:
@@ -428,7 +417,6 @@ class Listener:
             self.buf = np.zeros(0, np.float32)
         if self.active:
             out += self._end()
-        self.forced = self.held = False
         return out
 
     def _block(self, block: np.ndarray) -> list[Heard]:
@@ -438,9 +426,8 @@ class Listener:
             self.pre.append(block)
             if len(self.pre) > self.pre_n + 1:
                 self.pre.pop(0)
-            if not speech and not self.forced:
+            if not speech:
                 return []
-            self.forced = False
             self.active, self.silent, self.steps = True, 0, 0
             self.rec.start()
             self.committer.reset()
@@ -458,7 +445,7 @@ class Listener:
             for raw in self.rec.feed(b):
                 out += self._hyp(raw)
         self.steps += 1
-        if (self.silent >= self.eos_steps and not self.held) or self.steps >= self.max_steps:
+        if self.silent >= self.eos_steps or self.steps >= self.max_steps:
             out += self._end()
         return out
 

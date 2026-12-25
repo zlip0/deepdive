@@ -18,7 +18,7 @@ from ..agent import ModelError
 from ..agent.handoff import CLIENTS
 from ..agent.handoff import KEYS as REASONING_KEYS
 
-PANES = ("models", "accounts", "shortcuts")
+PANES = ("models", "accounts")
 ELEVENLABS = "elevenlabs"
 KEY_NAMES = {**REASONING_KEYS, ELEVENLABS: K.ELEVENLABS_KEY}
 # the one model of each: what is said about it in Settings
@@ -35,7 +35,7 @@ class Prefs:
     def __init__(self, push=None, path: str | None = None, env=None, handoff=None, engine=None, speech=None,
                  shell=None, store=None, run_async=None, version: str = ""):
         """push(state): hand a new state to the page. handoff: fastcu.agent.Handoff. speech: the ScribeRecognizer (None: no
-        voice in this run). shell: the Mac shell (rebind, open_url, pause_shortcuts, close_settings, drag_settings). run_async(fn): starts fn on a worker. All may be None."""
+        voice in this run). shell: the Mac shell (open_url, close_settings, drag_settings). run_async(fn): starts fn on a worker. All may be None."""
         self.push_fn = push or (lambda s: None)
         self.path, self.env = path, os.environ if env is None else env
         self.handoff, self.engine, self.speech, self.shell = handoff, engine, speech, shell
@@ -95,22 +95,10 @@ class Prefs:
         values = self.settings().values
         if self.handoff is not None and any(k.startswith("handoff.") for k in changes):
             self.handoff.reconfigure(values)
-        for k in ("ui.shortcut", "ui.hold", "ui.text"):
-            if k in changes and self.shell is not None:
-                why = self.shell.rebind(k, values[k])
-                if why:
-                    self.flash = {"kind": "error", "text": why}
 
     def _cmd_set(self, c):
         key, value = c.get("key"), c.get("value")
-        if key in ("ui.shortcut", "ui.hold", "ui.text"):
-            value = str(value or "").strip().lower() or "none"
-            if value != "none":
-                from .mac import parse_hold, parse_shortcut
-                (parse_hold if key == "ui.hold" else parse_shortcut)(value)     # ValueError says why
-            elif key != "ui.hold":
-                raise ValueError(f"{'Listening' if key == 'ui.shortcut' else 'Text mode'} needs a shortcut.")
-        elif key not in ("handoff.ask_first", "handoff.thinking"):
+        if key not in ("handoff.ask_first", "handoff.thinking"):
             raise ValueError(f"unknown setting {key!r}")
         with_it = {"handoff.provider": self.settings()["handoff.provider"]} if key == "handoff.thinking" else {}
         self._write({key: value, **with_it})
@@ -165,11 +153,6 @@ class Prefs:
         """The page where a key is made, in the browser."""
         if c.get("target") in OPEN_TARGETS and self.shell is not None:
             self.shell.open_url(OPEN_TARGETS[c["target"]])
-
-    def _cmd_recording(self, c):
-        """A shortcut is being recorded: OpenDive's own must not fire meanwhile."""
-        if self.shell is not None:
-            self.shell.pause_shortcuts(bool(c.get("on")))
 
     def _cmd_close(self, c):
         if self.shell is not None:

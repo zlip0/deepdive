@@ -5,9 +5,7 @@
 It is a Recognizer (fastcu.live.voice): start() / feed(chunk) -> [hyp per 80 ms step] / finish() -> hyp.
 
 What leaves the Mac while Scribe is on: the audio of an utterance, from the moment OpenDive is listening
-(`may_send`) and hears speech until the command ends. Not the silence between commands, and not what the microphone
-hears while the hold keys may still turn out to be a shortcut (fastcu.ui.engine.Engine.prime): that waits here and
-is dropped if it was one. Nothing else is sent: no screen content, no names.
+(`may_send`) and hears speech until the command ends. Not the silence between commands. Nothing else is sent: no screen content, no names.
 
 When Scribe can't answer (no key, offline, an error, no final text in time) nothing else hears the audio: `on_fail`
 says why, and the utterance is dropped (`failed`), because half a command is none.
@@ -403,7 +401,7 @@ class ScribeRecognizer:
         if not self.audio:
             return []
         try:
-            if not self.may_send():                    # stopped, or the keys were a shortcut: nobody wants the words
+            if not self.may_send():                    # stopped: nobody wants the words
                 self._drop()
                 return []
             if not self.failed:
