@@ -193,8 +193,8 @@ def test_every_objective_c_class_has_its_own_name():
     assert "DeepDivePermissionsTarget" in names
 
 
-def test_the_menu_bar_shows_the_bird():
-    """The menu-bar item uses DeepDive's bird (a template image), shipped next to the app icon."""
+def test_the_menu_bar_shows_the_logo():
+    """The menu-bar item uses DeepDive's manta ray (a template image), shipped next to the app icon."""
     from pathlib import Path
     root = Path(REPO)
     assert (root / "assets/icon/MenuBarIconTemplate.png").is_file() and (root / "assets/icon/MenuBarIconTemplate@2x.png").is_file()

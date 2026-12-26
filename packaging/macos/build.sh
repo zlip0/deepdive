@@ -82,7 +82,7 @@ sed -e "s/@BUNDLE_ID@/$DEEPDIVE_BUNDLE_ID/" -e "s/@VERSION@/$VERSION/" -e "s/@BU
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 if [[ -f "$REPO_ROOT/assets/icon/DeepDive.icns" ]]; then
   cp "$REPO_ROOT/assets/icon/DeepDive.icns" "$RES/DeepDive.icns"
-  cp "$REPO_ROOT/assets/icon/"MenuBarIconTemplate*.png "$RES/"     # the bird in the menu bar
+  cp "$REPO_ROOT/assets/icon/"MenuBarIconTemplate*.png "$RES/"     # the logo in the menu bar
 else
   echo "warning: assets/icon/DeepDive.icns not found: the app gets the generic icon" >&2
   plutil -remove CFBundleIconFile "$APP/Contents/Info.plist"

@@ -39,7 +39,7 @@ PANEL_W, PANEL_H = 64 + 2 * PAD, 64 + 2 * PAD     # points: the orb (44) and its
 TOP = 10.0                                        # so much of that room lies over the menu bar: what the page draws begins 8 points below it
 OPAQUE_RADIUS = 26.0                              # opaque mode: the window is the capsule (its height / 2)
 EVENT_NOT_HANDLED = -9874                         # eventNotHandledErr: let the next handler see the event
-STATUS_SYMBOL = "waveform.circle"                  # the menu-bar item when the bird's picture is missing
+STATUS_SYMBOL = "waveform.circle"                  # the menu-bar item when the logo's picture is missing
 TEXT_SHORTCUT = "ctrl-opt-t"                      # text mode
 PRODUCT = "DeepDive"                              # the name the person sees (menu bar, Quit); the code stays "fastcu"
 ESC_ESC_S = 0.5
@@ -59,7 +59,7 @@ DOT_FAINT_ALPHA = 0.4
 
 
 def status_dot(state: str | None, listening: bool) -> str | None:
-    """The menu bar's status dot next to the bird: none when not listening and idle, faint while
+    """The menu bar's status dot next to the logo: none when not listening and idle, faint while
     listening, solid while working on a command (thinking, acting, typing, asking, handed off)."""
     if state in ACTING_STATES:
         return "solid"
@@ -935,13 +935,13 @@ class Shell:
         from Foundation import NSURL
         self.AppKit.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
 
-    def _bird_icon(self):
-        """DeepDive's bird as a menu-bar template image (assets/icon/MenuBarIconTemplate.png and @2x; in the app
+    def _logo_icon(self):
+        """DeepDive's manta ray as a menu-bar template image (assets/icon/MenuBarIconTemplate.png and @2x; in the app
         they sit in Contents/Resources), or None when the files aren't there."""
-        if getattr(self, "_bird", None) is not None:
-            return self._bird or None
+        if getattr(self, "_logo", None) is not None:
+            return self._logo or None
         AppKit = self.AppKit
-        self._bird = False
+        self._logo = False
         here = Path(__file__).resolve()
         for folder in (here.parents[3], here.parents[2] / "assets" / "icon"):   # app Resources, then a checkout
             one, two = folder / "MenuBarIconTemplate.png", folder / "MenuBarIconTemplate@2x.png"
@@ -956,18 +956,18 @@ class Shell:
                         img.addRepresentation_(rep)
                 img.setTemplate_(True)
                 img.setAccessibilityDescription_(PRODUCT)
-                self._bird = img
+                self._logo = img
             except Exception:
-                self._bird = False
+                self._logo = False
             break
-        return self._bird or None
+        return self._logo or None
 
     def _status_icon(self) -> None:
-        """DeepDive's bird (a template image macOS tints for light and dark menu bars). The name stays as
+        """DeepDive's manta ray (a template image macOS tints for light and dark menu bars). The name stays as
         tooltip and accessibility label; with no image at all, the name itself."""
         AppKit = self.AppKit
         b = self.status_item.button()
-        img = self._bird_icon()
+        img = self._logo_icon()
         try:
             img = img or AppKit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(STATUS_SYMBOL, PRODUCT)
         except Exception:
@@ -981,7 +981,7 @@ class Shell:
         b.setToolTip_(PRODUCT)
 
     def _status_dot(self, kind: str | None) -> None:
-        """A 6 pt dot at the bird's lower right: its own layer-backed view, so the bird stays a template image."""
+        """A 6 pt dot at the logo's lower right: its own layer-backed view, so the logo stays a template image."""
         if getattr(self, "dot_kind", "unset") == kind:
             return
         self.dot_kind = kind

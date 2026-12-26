@@ -5,7 +5,7 @@ Open source voice control for macOS.</p>
 
 <p align="center"><sub>Heavily inspired by, and built on the code of, <a href="https://github.com/sahilmahendrakar/opendive">OpenDive</a> by <a href="https://github.com/sahilmahendrakar">Sahil Mahendrakar</a>.</sub></p>
 
-Click the bird in the menu bar, choose **Start Listening** and say what you want. DeepDive acts when you pause: it looks at the screen and does it. An orb at the top of
+Click the manta ray in the menu bar, choose **Start Listening** and say what you want. DeepDive acts when you pause: it looks at the screen and does it. An orb at the top of
 the screen comes alive when it hears you; words appear below it only when it is unsure, can't do it, or you asked it something. It deletes, sends, buys and
 replaces text without asking first.
 Say "undo that" and the text is as it was before your last request: DeepDive keeps it in memory until you stop it, and
@@ -88,7 +88,7 @@ To build **DeepDive.app** (its own Python inside), run `packaging/macos/build.sh
 ## Credits
 
 DeepDive is heavily inspired by [OpenDive](https://github.com/sahilmahendrakar/opendive) by [Sahil Mahendrakar](https://github.com/sahilmahendrakar).
-It began as a copy of that project, and its code and its bird icon come from there. Thank you, Sahil. DeepDive is a separate project: please report its problems here, not there.
+It began as a copy of that project, and much of its code comes from there. Thank you, Sahil. DeepDive is a separate project: please report its problems here, not there.
 
 ## License
 
