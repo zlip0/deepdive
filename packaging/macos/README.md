@@ -1,13 +1,12 @@
 # DeepDive.app
 
 How DeepDive becomes a Mac app you can download: a self-contained `DeepDive.app` in a drag-to-Applications DMG,
-signed with a Developer ID and notarized by Apple, or without a paid account: signed with a certificate of your own. Everything here runs on an Apple
+signed with a Developer ID and notarized by Apple, or without a paid account signed ad-hoc. Everything here runs on an Apple
 Silicon Mac.
 
 ```bash
-packaging/macos/build.sh        # dist/DeepDive.app, signed ad-hoc: runs on this Mac only
-packaging/macos/release.sh      # dist/DeepDive-<version>.dmg: Developer ID, notarized, stapled
-DEEPDIVE_SIGN_IDENTITY="My Certificate" packaging/macos/release.sh   # the same with your own certificate: free, not notarized
+packaging/macos/build.sh        # dist/DeepDive.app, signed ad-hoc
+packaging/macos/release.sh      # dist/DeepDive-<version>.dmg: notarized when there is a Developer ID, else ad-hoc
 ```
 
 The first build downloads Python (25 MB, cached in `build/macos/cache`) and the wheels (in pip's
@@ -53,14 +52,13 @@ dist/DeepDive.app/Contents/MacOS/DeepDive --no-voice      # same flags as python
 
 ## Without a paid account
 
-Make a certificate in Keychain Access (Certificate Assistant > Create a Certificate… > Self-Signed Root, Code Signing) and give its
-name to `release.sh`. macOS stops a downloaded copy until its owner chooses **Open Anyway** once (see the main README), and may not
-offer that on a Mac that a company manages. Keep the certificate and a backup of its key: with another one, everyone has to give
-Microphone, Accessibility and Screen Recording again after the update.
+`release.sh` needs nothing: it signs the app ad-hoc (no certificate) and makes the DMG. macOS stops a downloaded copy until its owner
+chooses **Open Anyway** once (see the main README), and may not offer that on a Mac that a company manages. To macOS every build is
+another app then: after an update, Microphone, Accessibility and Screen Recording have to be given again.
 
 ## Signing setup (once per Mac)
 
-You need an [Apple Developer Program](https://developer.apple.com/programs/) membership. Both pieces end
+Only for notarized releases. You need an [Apple Developer Program](https://developer.apple.com/programs/) membership. Both pieces end
 up in this Mac's keychain; nothing secret goes into the repository.
 
 **1. A "Developer ID Application" certificate** (only the account holder can create one). Either:

@@ -48,6 +48,9 @@ DeepDive.app is not notarized by Apple (that needs a paid developer account), so
 2. Open **System Settings › Privacy & Security**, scroll down, and choose **Open Anyway** next to DeepDive.
 3. Choose **Open Anyway** once more. From then on it opens normally.
 
+Then DeepDive asks for its permissions. **After an update** macOS sees another app and may not count them any more, although the switches are still on: in
+**Privacy & Security**, under Accessibility and under Screen Recording, take DeepDive off the list with **−**, open it again and allow it anew.
+
 Only do this for a copy you got from this repository. Or run it from the source, as below.
 
 ## Get started

@@ -4,8 +4,8 @@
 #   packaging/macos/sign.sh [path/to/DeepDive.app]
 #   DEEPDIVE_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" packaging/macos/sign.sh
 #
-# DEEPDIVE_SIGN_IDENTITY "-" (what build.sh uses by default) signs ad-hoc: the app runs on this Mac, but
-# macOS forgets its permissions at every rebuild. A Developer ID identity signs with
+# DEEPDIVE_SIGN_IDENTITY "-" (what build.sh uses by default) signs ad-hoc: other Macs ask before they
+# open the app (Open Anyway), and macOS forgets its permissions at every rebuild. A Developer ID identity signs with
 # the hardened runtime and a secure timestamp, which notarization requires. Any other name is a certificate made on
 # this Mac: other Macs ask before they open it (Open Anyway), but every build counts as the same app and keeps its permissions.
 set -euo pipefail
@@ -21,7 +21,7 @@ fi
 
 JOBS=8
 if [[ "$IDENTITY" == "-" ]]; then
-  step "Signing ad-hoc (this Mac only)"
+  step "Signing ad-hoc (no certificate)"
   OPTS=(--force --sign -)
 elif [[ "$IDENTITY" != "Developer ID Application:"* ]]; then
   step "Signing with $IDENTITY (not notarized: other Macs ask first)"

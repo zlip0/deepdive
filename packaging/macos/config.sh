@@ -15,7 +15,7 @@ PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/
 PY_MM="${PBS_PYTHON%.*}"            # 3.12
 
 # Signing and notarization (sign.sh, notarize.sh). The identity is the full certificate name as
-# `security find-identity -v -p codesigning` prints it, or "-" for an ad-hoc signature (this Mac only).
+# `security find-identity -v -p codesigning` prints it, or "-" for an ad-hoc signature.
 : "${DEEPDIVE_SIGN_IDENTITY:=}"
 : "${DEEPDIVE_NOTARY_PROFILE:=DeepDive}"    # made once with `xcrun notarytool store-credentials DeepDive ...`
 

@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # The whole release on an Apple Silicon Mac: build, sign, make the DMG. Ends with dist/DeepDive-<version>.dmg and its sha256.
 #
-#   packaging/macos/release.sh                                       # Developer ID: signed, notarized and stapled
-#   DEEPDIVE_SIGN_IDENTITY="My Certificate" packaging/macos/release.sh  # any other certificate: free, not notarized
+#   packaging/macos/release.sh
 #
-# Not notarized: whoever downloads it has to choose Open Anyway once (README.md). Use the same certificate for every
-# release: macOS ties the permissions people gave to it.
-# Developer ID needs a one-time setup (packaging/macos/README.md, "Signing setup"): the certificate in the login
-# keychain, and the notary profile "DeepDive".
+# With a Developer ID certificate in the login keychain the app is notarized and stapled too (needs a paid account and a
+# one-time setup: packaging/macos/README.md, "Signing setup"). Without one it is signed ad-hoc, which is free: whoever
+# downloads it chooses Open Anyway once, and gives the permissions again after an update (README.md).
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 
 export DEEPDIVE_SIGN_IDENTITY="${DEEPDIVE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)}"
-[[ -n "$DEEPDIVE_SIGN_IDENTITY" ]] || die "no Developer ID Application certificate in the keychain: set DEEPDIVE_SIGN_IDENTITY to the name of another one"
-[[ "$DEEPDIVE_SIGN_IDENTITY" != "-" ]] || die "an ad-hoc signature is another one with every build: people would have to give the permissions again after each update"
+DEEPDIVE_SIGN_IDENTITY="${DEEPDIVE_SIGN_IDENTITY:--}"
 NOTARIZE=0
 [[ "$DEEPDIVE_SIGN_IDENTITY" == "Developer ID Application:"* ]] && NOTARIZE=1
 

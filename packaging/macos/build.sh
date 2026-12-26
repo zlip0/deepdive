@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build dist/DeepDive.app on an Apple Silicon Mac: a self-contained app with its own Python inside.
 #
-#   packaging/macos/build.sh            # build, then sign ad-hoc (runs on this Mac only)
-#   packaging/macos/release.sh          # build, sign with Developer ID, notarize, make the DMG
+#   packaging/macos/build.sh            # build, then sign ad-hoc
+#   packaging/macos/release.sh          # build, sign, make the DMG (notarized with a Developer ID)
 #
 # Needs: macOS on Apple Silicon, the Xcode Command Line Tools (clang, codesign: `xcode-select --install`),
 # internet for the first build (the Python download is cached in build/macos/cache, wheels in pip's cache).
