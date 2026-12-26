@@ -1,4 +1,4 @@
-"""What OpenDive can do on the Mac, one `Plan` per action. The Pilot (fastcu.live.sight) decides what to do.
+"""What DeepDive can do on the Mac, one `Plan` per action. The Pilot (fastcu.live.sight) decides what to do.
 
     plan = hands.click(front, frame, "the Send button")      # nothing has happened yet
     result = hands.execute(plan, dry_run=False)

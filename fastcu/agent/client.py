@@ -134,7 +134,7 @@ class Client:
         key = self.key_fn()
         if not key:
             raise ModelError(f"no {self.NAME} API key")
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "OpenDive"}
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "DeepDive"}
         data = None if body is None else json.dumps(body).encode()
         while True:
             with self.lock:

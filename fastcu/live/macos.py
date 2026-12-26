@@ -1,4 +1,4 @@
-"""The only part of OpenDive that acts on the Mac: clicks, keys, `open`.
+"""The only part of DeepDive that acts on the Mac: clicks, keys, `open`.
 
 What to do is decided elsewhere (fastcu.live.sight, fastcu.live.hands). Every pyobjc import is lazy; tests run this against
 the simulated Mac of tests/fake_macos.py.

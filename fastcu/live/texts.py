@@ -1,4 +1,4 @@
-"""The person's own text: what a field held before OpenDive changed it, so that it can be put back word for word.
+"""The person's own text: what a field held before DeepDive changed it, so that it can be put back word for word.
 
 In memory only and forgotten when listening stops. It is never sent to a model, logged or written to disk: the reasoning
 model can only ask for it to be put back.

@@ -139,7 +139,7 @@ class Run:
         return self
 
     def said(self):
-        """What OpenDive said, in its bubble: (kind, text, sub)."""
+        """What DeepDive said, in its bubble: (kind, text, sub)."""
         return [(e["kind"], e["text"], e["sub"]) for e in self.seen if e["type"] == "reply" and e["text"]]
 
     def results(self):
@@ -757,7 +757,7 @@ def test_what_was_only_talked_about_is_remembered(mac):
     assert told(r)["earlier"] == [{"asked": "do you have a memory", "done": ["you said: Not yet."]}]
 
 
-def test_what_lies_at_a_point_is_never_looked_up_in_opendive_itself(mac):
+def test_what_lies_at_a_point_is_never_looked_up_in_deepdive_itself(mac):
     import os
     ops = Run(mac).s.hands.ops
     mac.things = [element({"role": "AXButton", "title": "Go", "frame": [0, 0, 50, 50]}, 500)]
@@ -857,7 +857,7 @@ def test_undo_takes_back_the_whole_last_request_and_then_the_one_before(mac):
     assert d.went["body"] == NOTE and r.results()[-1] == ("done", "Put back the earlier text")
     mac.events.clear()
     r.say("undo once more")
-    assert r.keys == [macos.parse_combo("cmd-z")]                            # nothing of OpenDive's is left: the app's own undo
+    assert r.keys == [macos.parse_combo("cmd-z")]                            # nothing of DeepDive's is left: the app's own undo
 
 
 def test_any_text_is_replaced_without_a_question_and_can_be_put_back(mac):
@@ -1058,7 +1058,7 @@ def test_asking_first_before_the_reasoning_model_sees_the_screen(mac):
 # ---------------------------------------------------------------- the connection and the screen
 
 class Quartz:
-    """Two displays; the front app's window is on the second; OpenDive's capsule is above it."""
+    """Two displays; the front app's window is on the second; DeepDive's capsule is above it."""
     kCGWindowListOptionOnScreenOnly, kCGNullWindowID, kCGWindowOwnerPID, kCGWindowLayer = 1, 0, "pid", "layer"
     kCGWindowBounds, kCGWindowNumber, kCGWindowImageBestResolution, kCGWindowImageNominalResolution = "b", "n", 8, 16
 
@@ -1092,7 +1092,7 @@ class Quartz:
         return "image"
 
 
-def test_the_picture_is_the_display_in_use_without_opendives_own_windows():
+def test_the_picture_is_the_display_in_use_without_deepdives_own_windows():
     import os
     px = np.zeros((1800, 2880, 4), np.uint8)
     q = Quartz(os.getpid())
@@ -1639,7 +1639,7 @@ def test_no_model_library_is_needed():
     """Nothing here runs a model: starting must not import one."""
     import subprocess
     import sys
-    code = ("import sys, fastcu.live.__main__, fastcu.live.sight, fastcu.live.scribe, fastcu.ui.engine, fastcu.ui.prefs, opendive.app\n"
+    code = ("import sys, fastcu.live.__main__, fastcu.live.sight, fastcu.live.scribe, fastcu.ui.engine, fastcu.ui.prefs, deepdive.app\n"
             "bad = {'torch', 'transformers', 'huggingface_hub', 'mlx', 'anthropic', 'boto3', 'scipy'} & set(sys.modules)\n"
             "assert not bad, bad")
     subprocess.run([sys.executable, "-c", code], check=True)

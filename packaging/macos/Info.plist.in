@@ -5,17 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>OpenDive</string>
+	<string>DeepDive</string>
 	<key>CFBundleExecutable</key>
-	<string>OpenDive</string>
+	<string>DeepDive</string>
 	<key>CFBundleIconFile</key>
-	<string>OpenDive</string>
+	<string>DeepDive</string>
 	<key>CFBundleIdentifier</key>
 	<string>@BUNDLE_ID@</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>OpenDive</string>
+	<string>DeepDive</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -41,10 +41,10 @@
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>OpenDive hears you after you choose Start Listening. While it listens, the audio goes to ElevenLabs, which turns it into words.</string>
+	<string>DeepDive hears you after you choose Start Listening. While it listens, the audio goes to ElevenLabs, which turns it into words.</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>OpenDive uses this for what you ask of the Mac itself, like switching to dark mode.</string>
+	<string>DeepDive uses this for what you ask of the Mac itself, like switching to dark mode.</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026 Sahil Mahendrakar. MIT License.</string>
+	<string>Based on OpenDive, copyright © 2026 Sahil Mahendrakar. MIT License.</string>
 </dict>
 </plist>

@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "opendive"
+name = "deepdive"
 version = "0.2.0"
 description = "Talk to your Mac, and it does it. Open source voice control."
 readme = "README.md"
@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 dependencies = []          # install from requirements.txt
 
 [project.scripts]
-opendive = "opendive.__main__:run"
+deepdive = "deepdive.__main__:run"
 
 [tool.setuptools.packages.find]
-include = ["fastcu*", "opendive*"]
+include = ["fastcu*", "deepdive*"]

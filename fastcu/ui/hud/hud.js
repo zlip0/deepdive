@@ -1,5 +1,5 @@
 /* The orb at the top of the screen, which moves with the sound it hears (orb.js; in text mode, a small text box), and below it the bubble with
-   what OpenDive says and the card with a question. It never tells what is being done. Driven only by engine events (fastcu/ui/events.py). What an action does is seen
+   what DeepDive says and the card with a question. It never tells what is being done. Driven only by engine events (fastcu/ui/events.py). What an action does is seen
    in the app it acts on.
 
      window.fastcu.onEvent(e)     every event arrives here
@@ -74,7 +74,7 @@
     this.typing = false;                   // text mode
     this.inCommand = false;
     this.lastEsc = -1e9;
-    this.bubble = null;                    // what OpenDive says now
+    this.bubble = null;                    // what DeepDive says now
     this.shown = false;                    // on screen (the shell hides its panel when false)
     this.capShown = false;                 // the orb or the box itself (the bubble can be there without it)
     this.seen = {};                        // errors already shown (the shell repeats its notices)
@@ -84,12 +84,12 @@
   HUD.prototype.build = function () {
     var root = el("div", "fc-hud");
     root.setAttribute("role", "group");
-    root.setAttribute("aria-label", "OpenDive");
+    root.setAttribute("aria-label", "DeepDive");
     root.setAttribute("data-visible", "false");
     root.innerHTML =
       '<div class="fc-cap">' +
       '  <div class="fc-orb" aria-hidden="true"></div>' +
-      '  <textarea class="fc-input" rows="1" maxlength="20000" aria-label="Tell OpenDive what to do" placeholder="Tell OpenDive what to do"></textarea>' +
+      '  <textarea class="fc-input" rows="1" maxlength="20000" aria-label="Tell DeepDive what to do" placeholder="Tell DeepDive what to do"></textarea>' +
       '  <button class="fc-stop" type="button" title="Stop and forget" aria-label="Stop"><i></i></button>' +
       '  <div class="fc-sr" aria-live="polite"></div>' +
       '</div>' +
@@ -259,7 +259,7 @@
     this.openBubble({ kind: "problem", text: shell ? e.message : "Something went wrong.", sub: shell ? "" : e.message });
   };
 
-  // ------------------------------------------------------------------ the bubble: what OpenDive says
+  // ------------------------------------------------------------------ the bubble: what DeepDive says
   HUD.prototype.on_reply = function (e) {
     if (e.text) this.openBubble(e);
     else if (this.bubble && this.bubble.kind === e.kind) this.closeBubble();

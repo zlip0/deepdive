@@ -1,9 +1,9 @@
-"""The "OpenDive needs two permissions" window, shown at start while a permission is missing.
+"""The "DeepDive needs two permissions" window, shown at start while a permission is missing.
 
-One row per permission (opendive/permissions.py): what it is for in one line, and Allow… or Open Settings,
+One row per permission (deepdive/permissions.py): what it is for in one line, and Allow… or Open Settings,
 which becomes a green check once it is on. The window checks twice a second, comes back to the front when
 a permission turns on, and closes by itself once everything is on: there is no Continue to press.
-Quit (or closing the window) ends OpenDive.
+Quit (or closing the window) ends DeepDive.
 
 `run(perms)` returns True when every permission is on, False when the person quit.
 """
@@ -46,7 +46,7 @@ def _label(text: str, size: float, weight=None, color=None, wrap: bool = False):
 
 
 def _app_icon():
-    """OpenDive's icon: the app's own inside OpenDive.app; for previews run by a bare Python, the .icns
+    """DeepDive's icon: the app's own inside DeepDive.app; for previews run by a bare Python, the .icns
     found next to the code (the app bundle's Resources, or assets/icon in a checkout)."""
     bundle = AppKit.NSBundle.mainBundle()
     if bundle.objectForInfoDictionaryKey_("CFBundleIconFile"):
@@ -54,9 +54,9 @@ def _app_icon():
     import sys
     from pathlib import Path
     here = Path(__file__).resolve()
-    for p in (here.parents[2] / "OpenDive.icns",                        # Contents/Resources/app/opendive
-              Path(sys.executable).resolve().parents[2] / "OpenDive.icns",  # Contents/Resources/python/bin
-              here.parents[1] / "assets" / "icon" / "OpenDive.icns"):   # a checkout
+    for p in (here.parents[2] / "DeepDive.icns",                        # Contents/Resources/app/deepdive
+              Path(sys.executable).resolve().parents[2] / "DeepDive.icns",  # Contents/Resources/python/bin
+              here.parents[1] / "assets" / "icon" / "DeepDive.icns"):   # a checkout
         if p.is_file():
             img = AppKit.NSImage.alloc().initWithContentsOfFile_(str(p))
             if img is not None:
@@ -64,9 +64,9 @@ def _app_icon():
     return AppKit.NSApp.applicationIconImage()
 
 
-class OpenDivePermissionsTarget(Foundation.NSObject):
+class DeepDivePermissionsTarget(Foundation.NSObject):
     def initWithOwner_(self, owner):
-        self = objc.super(OpenDivePermissionsTarget, self).init()
+        self = objc.super(DeepDivePermissionsTarget, self).init()
         if self is None:
             return None
         self.owner = owner
@@ -132,7 +132,7 @@ class _Row:
 class PermissionsWindow:
     def __init__(self, perms: list[P.Permission], check=P.status, request=P.request):
         self.perms, self.check, self.request = perms, check, request
-        self.target = OpenDivePermissionsTarget.alloc().initWithOwner_(self)
+        self.target = DeepDivePermissionsTarget.alloc().initWithOwner_(self)
         self.timer = None
         self.asked: set[str] = set()
         self.result = False
@@ -147,7 +147,7 @@ class PermissionsWindow:
         self.height = round(top + 24 + 12 + rows_h + 16 + 28 + 18)
         win = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             Foundation.NSMakeRect(0, 0, W, self.height), style, AppKit.NSBackingStoreBuffered, False)
-        win.setTitle_("OpenDive")
+        win.setTitle_("DeepDive")
         win.setTitlebarAppearsTransparent_(True)
         win.setTitleVisibility_(AppKit.NSWindowTitleHidden)
         win.setMovableByWindowBackground_(True)
@@ -277,7 +277,7 @@ def snapshot(path: str, dark: bool = False, states=(P.DENIED, P.ASK)) -> None:
     rep.representationUsingType_properties_(AppKit.NSBitmapImageFileTypePNG, {}).writeToFile_atomically_(path, True)
 
 
-if __name__ == "__main__":          # python -m opendive.permissions_window out-dir   (previews, nothing on screen)
+if __name__ == "__main__":          # python -m deepdive.permissions_window out-dir   (previews, nothing on screen)
     import os
     import sys
     out = sys.argv[1] if len(sys.argv) > 1 else "."

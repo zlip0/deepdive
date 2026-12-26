@@ -1,3 +1,3 @@
-# What goes inside OpenDive.app: requirements.txt without the test tools. lock.sh pins it (with every dependency) into
+# What goes inside DeepDive.app: requirements.txt without the test tools. lock.sh pins it (with every dependency) into
 # requirements-app.txt, which build.sh installs.
 -r ../../requirements.txt

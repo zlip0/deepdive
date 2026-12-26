@@ -39,8 +39,8 @@ def _app_record(path: str, root_label: str, read_bundle_ids: bool) -> dict:
     return rec
 
 
-SELF_NAMES = {"opendive"}
-SELF_BUNDLE_IDS = {"com.sahilmahendrakar.opendive"}
+SELF_NAMES = {"deepdive"}
+SELF_BUNDLE_IDS = {"com.zlip0.deepdive"}
 
 
 def scan_apps(roots=DEFAULT_ROOTS, home: str | None = None, max_depth: int = 2,
@@ -77,7 +77,7 @@ def scan_apps(roots=DEFAULT_ROOTS, home: str | None = None, max_depth: int = 2,
         rec = _app_record(path, label, read_bundle_ids)
         key = rec["name"].casefold()
         if key in SELF_NAMES or rec.get("bundle_id") in SELF_BUNDLE_IDS:
-            return                           # never OpenDive itself ("open clod" once opened OpenDive, 12-17)
+            return                           # never DeepDive itself ("open clod" once opened DeepDive, 12-17)
         if rec["name"] and key not in seen:
             seen.add(key)
             out.append(rec)

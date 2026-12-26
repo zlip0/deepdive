@@ -1,6 +1,6 @@
 """The Settings window on the Mac: a normal titled window (traffic lights, resizable, remembers its place) whose
-whole content is a WKWebView showing fastcu/ui/settings/. The page posts small commands (window.webkit.messageHandlers.opendive); Prefs
-(fastcu/ui/prefs.py) applies them and the new state goes back with window.opendive.update(state).
+whole content is a WKWebView showing fastcu/ui/settings/. The page posts small commands (window.webkit.messageHandlers.deepdive); Prefs
+(fastcu/ui/prefs.py) applies them and the new state goes back with window.deepdive.update(state).
 
     win = SettingsWindow(shell, prefs)
     win.show("models")                             # builds the window the first time; brings it forward
@@ -18,20 +18,20 @@ SETTINGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "setting
 SIZE = (780, 560)                                  # points; the page is laid out for 680 x 460 and up
 MIN_SIZE = (680, 460)
 DRAG_H = 52                                        # settings.css .drag: the strip at the top that moves the window
-AUTOSAVE = "OpenDiveSettings"                      # the window's frame is kept between runs
+AUTOSAVE = "DeepDiveSettings"                      # the window's frame is kept between runs
 STYLE = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 15)   # titled, closable, miniaturizable, resizable,
                                                                  # full-size content view
 TITLE_HIDDEN = 1                                   # NSWindowTitleHidden
 VIEW_W, VIEW_H, VIEW_MIN_Y = 2, 16, 8              # NSViewWidthSizable, HeightSizable, MinYMargin
 BACKING_BUFFERED = 2
-HANDLER = "opendive"                               # window.webkit.messageHandlers.opendive
+HANDLER = "deepdive"                               # window.webkit.messageHandlers.deepdive
 
 _CLASSES: dict = {}
 
 
 def update_js(state: dict) -> str:
     """The script that hands a state to the page. ASCII only (no U+2028 surprises)."""
-    return "window.opendive && window.opendive.update(" + json.dumps(state, ensure_ascii=True) + ");"
+    return "window.deepdive && window.deepdive.update(" + json.dumps(state, ensure_ascii=True) + ");"
 
 
 def page_mtime(page_dir: str) -> float:
@@ -63,8 +63,8 @@ def classes() -> dict:
     from .mac import _guard, to_python
 
     try:
-        _CLASSES.update(Delegate=objc.lookUpClass("OpenDiveSettingsDelegate"),
-                        Drag=objc.lookUpClass("OpenDiveDragView"))
+        _CLASSES.update(Delegate=objc.lookUpClass("DeepDiveSettingsDelegate"),
+                        Drag=objc.lookUpClass("DeepDiveDragView"))
         return _CLASSES
     except objc.nosuchclass_error:
         pass
@@ -76,7 +76,7 @@ def classes() -> dict:
         except Exception:
             pass
 
-    class OpenDiveSettingsDelegate(NSObject, protocols=protocols):
+    class DeepDiveSettingsDelegate(NSObject, protocols=protocols):
         def userContentController_didReceiveScriptMessage_(self, ucc, message):
             if str(message.name()) == HANDLER:
                 _guard(self.win.on_message, to_python(message.body()))
@@ -99,7 +99,7 @@ def classes() -> dict:
         def pushState_(self, obj):
             _guard(self.win.flush)
 
-    class OpenDiveDragView(AppKit.NSView):
+    class DeepDiveDragView(AppKit.NSView):
         """A clear strip over the top of the window: dragging it moves the window, a double click zooms (as a
         title bar does). The traffic lights sit above it and keep their clicks."""
 
@@ -123,7 +123,7 @@ def classes() -> dict:
                 return
             w.performWindowDragWithEvent_(event)
 
-    _CLASSES.update(Delegate=OpenDiveSettingsDelegate, Drag=OpenDiveDragView)
+    _CLASSES.update(Delegate=DeepDiveSettingsDelegate, Drag=DeepDiveDragView)
     return _CLASSES
 
 
@@ -152,7 +152,7 @@ class SettingsWindow:
         win = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
             AppKit.NSMakeRect(0, 0, w, h), STYLE, BACKING_BUFFERED, False)
         win.setReleasedWhenClosed_(False)
-        win.setTitle_("OpenDive Settings")             # Window menu, Mission Control, VoiceOver: not drawn
+        win.setTitle_("DeepDive Settings")             # Window menu, Mission Control, VoiceOver: not drawn
         win.setTitleVisibility_(TITLE_HIDDEN)
         win.setTitlebarAppearsTransparent_(True)
         win.setMinSize_(AppKit.NSMakeSize(*MIN_SIZE))

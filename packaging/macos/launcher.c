@@ -1,17 +1,17 @@
-/* OpenDive.app's main executable.
+/* DeepDive.app's main executable.
  *
  * It starts the Python that ships inside the bundle (Contents/Resources/python, from
- * python-build-standalone) in this same process and runs `opendive.app`. Running Python in-process,
+ * python-build-standalone) in this same process and runs `deepdive.app`. Running Python in-process,
  * not exec'ing a python binary, keeps the app's own code signature and Info.plist in charge, so
- * macOS asks for Microphone, Accessibility, Screen Recording and Automation on behalf of "OpenDive"
+ * macOS asks for Microphone, Accessibility, Screen Recording and Automation on behalf of "DeepDive"
  * and remembers the answers for the app.
  *
  * Layout it expects (packaging/macos/build.sh makes it):
- *   Contents/MacOS/OpenDive                  this program
+ *   Contents/MacOS/DeepDive                  this program
  *   Contents/Resources/python/               PYTHONHOME (bin/python3.X, lib/libpython3.X.dylib, lib/python3.X/)
- *   Contents/Resources/app/                  the fastcu and opendive packages (on sys.path through
- *                                            site-packages/opendive-app.pth, so the bundled python3.X
- *                                            finds them too: `.../python/bin/python3.12 -m opendive`)
+ *   Contents/Resources/app/                  the fastcu and deepdive packages (on sys.path through
+ *                                            site-packages/deepdive-app.pth, so the bundled python3.X
+ *                                            finds them too: `.../python/bin/python3.12 -m deepdive`)
  *
  * Built with: clang -O2 -arch arm64 -mmacosx-version-min=14.0 launcher.c -I<home>/include/python3.X
  *             -L<home>/lib -lpython3.X -Wl,-rpath,@executable_path/../Resources/python/lib
@@ -27,8 +27,8 @@
 #include <mach-o/dyld.h>
 #endif
 
-#ifndef OPENDIVE_MODULE
-#define OPENDIVE_MODULE "opendive.app"
+#ifndef DEEPDIVE_MODULE
+#define DEEPDIVE_MODULE "deepdive.app"
 #endif
 
 static int executable_path(char *out, size_t n) {
@@ -46,7 +46,7 @@ static int executable_path(char *out, size_t n) {
     return 0;
 }
 
-/* dirname in place, n times: ".../Contents/MacOS/OpenDive" -> ".../Contents" for n = 2 */
+/* dirname in place, n times: ".../Contents/MacOS/DeepDive" -> ".../Contents" for n = 2 */
 static void up(char *path, int n) {
     for (int i = 0; i < n; i++) {
         char *slash = strrchr(path, '/');
@@ -58,14 +58,14 @@ static void up(char *path, int n) {
 static int fail(PyConfig *config, PyStatus status) {
     PyConfig_Clear(config);
     if (PyStatus_IsExit(status)) return status.exitcode;
-    fprintf(stderr, "OpenDive: cannot start Python: %s\n", status.err_msg ? status.err_msg : "unknown error");
+    fprintf(stderr, "DeepDive: cannot start Python: %s\n", status.err_msg ? status.err_msg : "unknown error");
     return 70;
 }
 
 int main(int argc, char **argv) {
     char exe[PATH_MAX], contents[PATH_MAX], home[PATH_MAX + 64], python[PATH_MAX + 96];
     if (executable_path(exe, sizeof(exe)) != 0) {
-        fprintf(stderr, "OpenDive: cannot find its own executable\n");
+        fprintf(stderr, "DeepDive: cannot find its own executable\n");
         return 70;
     }
     snprintf(contents, sizeof(contents), "%s", exe);
@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
     config.use_environment = 0;        /* a PYTHONHOME / PYTHONPATH from the user's shell must not leak in */
     config.user_site_directory = 0;    /* nor ~/.local packages */
     config.write_bytecode = 0;         /* the bundle is signed: nothing may be written inside it */
-    config.parse_argv = 0;             /* the app's arguments are OpenDive's, not Python's */
+    config.parse_argv = 0;             /* the app's arguments are DeepDive's, not Python's */
     config.safe_path = 1;
     config.site_import = 1;
 
@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
     if (PyStatus_Exception(status = PyConfig_SetBytesString(&config, &config.home, home))) return fail(&config, status);
     if (PyStatus_Exception(status = PyConfig_SetBytesString(&config, &config.executable, python))) return fail(&config, status);
     if (PyStatus_Exception(status = PyConfig_SetBytesString(&config, &config.program_name, python))) return fail(&config, status);
-    if (PyStatus_Exception(status = PyConfig_SetBytesString(&config, &config.run_module, OPENDIVE_MODULE))) return fail(&config, status);
+    if (PyStatus_Exception(status = PyConfig_SetBytesString(&config, &config.run_module, DEEPDIVE_MODULE))) return fail(&config, status);
 
     /* sys.argv: the module path (set by runpy), then the arguments without the old "-psn_..." from Launch Services */
     char **args = calloc((size_t)argc + 1, sizeof(char *));

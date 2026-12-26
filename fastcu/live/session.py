@@ -167,7 +167,7 @@ class Session:
         self.hearing: Heard | None = None
         self.did: list = []                      # what the pilot did for the command it is on, a line for each step
         self.story: list[dict] = []              # {"asked", "done"} or {"overheard"}: all since listening began, in memory only
-        self.texts = Texts()                     # what fields held before OpenDive changed them; in memory only
+        self.texts = Texts()                     # what fields held before DeepDive changed them; in memory only
         self.hold_token = 0
         self.guess = None                        # fastcu.live.sight.Guess: what the Pilot asked at a short pause
         self._reset()
@@ -195,7 +195,7 @@ class Session:
             self.observer({"event": event, **data}, self)
 
     def reply(self, kind: str, text: str, sub: str = "") -> None:
-        """Something OpenDive says to the person: a TOLD (an answer), a QUESTION or a PROBLEM."""
+        """Something DeepDive says to the person: a TOLD (an answer), a QUESTION or a PROBLEM."""
         self.out(f"  [{kind}] {text}" + (f" {sub}" if sub else ""))
         self.log("reply", kind=kind, text=text, sub=sub)
 
@@ -204,7 +204,7 @@ class Session:
         return self.stop_gate is not None and self.stop_gate.closed
 
     def remember(self, said: str, meant: bool = True) -> None:
-        """meant: it was said to OpenDive. Everything else that was heard is kept too: the next words may go on from it."""
+        """meant: it was said to DeepDive. Everything else that was heard is kept too: the next words may go on from it."""
         also = {"also_heard": self.also} if self.also else {"typed": True} if self.wrote else {}
         self.story.append({"asked": said, **also, "done": self.did or ["nothing was done"]} if meant else {"overheard": said, **also})
         size = [len(json.dumps(e, ensure_ascii=False)) for e in self.story]

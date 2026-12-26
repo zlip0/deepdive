@@ -1,17 +1,17 @@
-"""What OpenDive.app runs: packaging/macos/launcher.c starts the Python inside the bundle on this module.
+"""What DeepDive.app runs: packaging/macos/launcher.c starts the Python inside the bundle on this module.
 
-The same OpenDive as `python -m opendive` in a terminal, with what an app needs on top:
+The same DeepDive as `python -m deepdive` in a terminal, with what an app needs on top:
 
-- what it writes (the session logs) goes to ~/Library/Application Support/OpenDive, never into the signed bundle;
-- its output goes to ~/Library/Logs/OpenDive/opendive.log (Console.app shows it too);
+- what it writes (the session logs) goes to ~/Library/Application Support/DeepDive, never into the signed bundle;
+- its output goes to ~/Library/Logs/DeepDive/deepdive.log (Console.app shows it too);
 - while a permission it needs is missing, a window says which and opens System Settings at the right
-  place (opendive/permissions_window.py); it goes on by itself once they are on;
-- if OpenDive cannot start, a dialog says why in one line (Show Log opens the details).
+  place (deepdive/permissions_window.py); it goes on by itself once they are on;
+- if DeepDive cannot start, a dialog says why in one line (Show Log opens the details).
 
-Started from a terminal (`OpenDive.app/Contents/MacOS/OpenDive`), output stays in the terminal and there
-are no dialogs; OPENDIVE_NO_DIALOGS=1 turns the dialogs off too.
+Started from a terminal (`DeepDive.app/Contents/MacOS/DeepDive`), output stays in the terminal and there
+are no dialogs; DEEPDIVE_NO_DIALOGS=1 turns the dialogs off too.
 
-Flags given to the app are passed on (`open -a OpenDive --args --no-voice`).
+Flags given to the app are passed on (`open -a DeepDive --args --no-voice`).
 """
 from __future__ import annotations
 
@@ -23,12 +23,12 @@ import traceback
 
 from fastcu.live.__main__ import NEEDS_ACCESSIBILITY
 
-APP_NAME = "OpenDive"
+APP_NAME = "DeepDive"
 LOG_MAX_BYTES = 5 * 1024 * 1024
 
 
 def data_dir(env=None) -> str:
-    """Where OpenDive keeps its session logs: $FASTCU_HOME, else ~/Library/Application Support/OpenDive."""
+    """Where DeepDive keeps its session logs: $FASTCU_HOME, else ~/Library/Application Support/DeepDive."""
     env = os.environ if env is None else env
     if env.get("FASTCU_HOME"):
         return os.path.expanduser(env["FASTCU_HOME"])
@@ -37,13 +37,13 @@ def data_dir(env=None) -> str:
 
 def log_path(env=None) -> str:
     env = os.environ if env is None else env
-    if env.get("OPENDIVE_LOG"):
-        return os.path.expanduser(env["OPENDIVE_LOG"])
-    return os.path.join(os.path.expanduser("~"), "Library", "Logs", APP_NAME, "opendive.log")
+    if env.get("DEEPDIVE_LOG"):
+        return os.path.expanduser(env["DEEPDIVE_LOG"])
+    return os.path.join(os.path.expanduser("~"), "Library", "Logs", APP_NAME, "deepdive.log")
 
 
 class TailLog(io.TextIOBase):
-    """A line-buffered log file that also keeps its last lines, for the dialog when OpenDive cannot start."""
+    """A line-buffered log file that also keeps its last lines, for the dialog when DeepDive cannot start."""
 
     def __init__(self, path: str, keep: int = 40, max_bytes: int = LOG_MAX_BYTES):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -75,14 +75,14 @@ class TailLog(io.TextIOBase):
 
 
 def why_not_started(tail: list[str]) -> str:
-    """The dialog text when OpenDive stopped at start: one short line, never the log itself
+    """The dialog text when DeepDive stopped at start: one short line, never the log itself
     (the dialog's Show Log button opens that)."""
     text = "\n".join(tail)
     if NEEDS_ACCESSIBILITY in text:
-        return ("OpenDive needs Accessibility to click and type for you. If it's already on in System Settings, "
+        return ("DeepDive needs Accessibility to click and type for you. If it's already on in System Settings, "
                 "turn it off and on again.")
     if "\nvoice: " in "\n" + text:
-        return "Couldn't use the microphone. Check that one is connected, then open OpenDive again."
+        return "Couldn't use the microphone. Check that one is connected, then open DeepDive again."
     return "Something went wrong while starting. Try opening it again."
 
 
@@ -113,11 +113,11 @@ def show_log(path: str) -> None:
 
 
 def permissions_ok(args: list[str]) -> bool:
-    """The permissions window while one is missing (opendive/permissions_window.py). False when the
-    person quit there; True also when there is no AppKit (OpenDive then says what is missing itself)."""
-    from opendive import permissions as P
+    """The permissions window while one is missing (deepdive/permissions_window.py). False when the
+    person quit there; True also when there is no AppKit (DeepDive then says what is missing itself)."""
+    from deepdive import permissions as P
     try:
-        from opendive import permissions_window
+        from deepdive import permissions_window
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         return True
@@ -144,7 +144,7 @@ def prepare(env=None) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = [a for a in (sys.argv[1:] if argv is None else argv) if not a.startswith("-psn_")]
     if any(a in ("-h", "--help") for a in args):         # prints the help and exits: no windows, no log
-        from opendive.__main__ import run
+        from deepdive.__main__ import run
         return int(run(args) or 0)
     home = prepare()
     log = None
@@ -152,10 +152,10 @@ def main(argv: list[str] | None = None) -> int:
         log = TailLog(log_path())
         sys.stdout = sys.stderr = log
     # dialogs only for a start from Finder / the Dock (a terminal shows the same as text);
-    # OPENDIVE_NO_DIALOGS=1 turns them off for scripted checks of a built app
-    dialogs = log is not None and not os.environ.get("OPENDIVE_NO_DIALOGS")
-    from opendive import __version__
-    print(f"OpenDive {__version__} starting, data in {home}", file=sys.stderr)
+    # DEEPDIVE_NO_DIALOGS=1 turns them off for scripted checks of a built app
+    dialogs = log is not None and not os.environ.get("DEEPDIVE_NO_DIALOGS")
+    from deepdive import __version__
+    print(f"DeepDive {__version__} starting, data in {home}", file=sys.stderr)
 
     if dialogs:
         try:
@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
-    from opendive.__main__ import run
+    from deepdive.__main__ import run
     for attempt in range(3):
         if log:
             log.forget()                                  # the dialog goes by this attempt's lines only
@@ -184,7 +184,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             return 0
         break
-    if alert("OpenDive couldn't start", why_not_started(tail), critical=True, buttons=("Quit", "Show Log")) == 1:
+    if alert("DeepDive couldn't start", why_not_started(tail), critical=True, buttons=("Quit", "Show Log")) == 1:
         show_log(log.path)
     return int(code or 0)
 

@@ -1,12 +1,14 @@
-<h1 align="center">OpenDive</h1>
+<h1 align="center">DeepDive</h1>
 
 <p align="center"><b>Talk to your Mac, and it does it.</b><br>
 Open source voice control for macOS.</p>
 
-Click the bird in the menu bar, choose **Start Listening** and say what you want. OpenDive acts when you pause: it looks at the screen and does it. An orb at the top of
+<p align="center"><sub>Heavily inspired by, and built on the code of, <a href="https://github.com/sahilmahendrakar/opendive">OpenDive</a> by <a href="https://github.com/sahilmahendrakar">Sahil Mahendrakar</a>.</sub></p>
+
+Click the bird in the menu bar, choose **Start Listening** and say what you want. DeepDive acts when you pause: it looks at the screen and does it. An orb at the top of
 the screen comes alive when it hears you; words appear below it only when it is unsure, can't do it, or you asked it something. It deletes, sends, buys and
 replaces text without asking first.
-Say "undo that" and the text is as it was before your last request: OpenDive keeps it in memory until you stop it, and
+Say "undo that" and the text is as it was before your last request: DeepDive keeps it in memory until you stop it, and
 sends or saves it nowhere.
 
 Rather type? **Control-Option-T** is text mode: the orb becomes a small text box and the microphone stays off. Return sends, and
@@ -33,10 +35,20 @@ your voice ──► Scribe ──► DeepSeek ───────────
 
 The question to DeepSeek already goes out at a short pause (0.24 s), before it is certain that you have finished: the answer is there sooner. ElevenLabs is asked for its final words then, too. When you
 go on talking, or the words are read differently in the end, it is not used and the question is asked again. So a picture of the display can be sent in
-the middle of a sentence, up to three times in one. Not when OpenDive is set to ask before each request.
+the middle of a sentence, up to three times in one. Not when DeepDive is set to ask before each request.
 
 Both are in the cloud. Nothing else is sent: no lists of apps, page text, links, file names, browser tabs or window titles (what is on the screen is in the picture). There is no fallback: when a
-model can't be used, OpenDive says so and does nothing.
+model can't be used, DeepDive says so and does nothing.
+
+## Opening the app the first time
+
+DeepDive.app is not notarized by Apple (that needs a paid developer account), so macOS stops a downloaded copy once:
+
+1. Drag DeepDive to Applications and open it. macOS says it can't check the app. Choose **Done**, not **Move to Trash**.
+2. Open **System Settings › Privacy & Security**, scroll down, and choose **Open Anyway** next to DeepDive.
+3. Choose **Open Anyway** once more. From then on it opens normally.
+
+Only do this for a copy you got from this repository. Or run it from the source, as below.
 
 ## Get started
 
@@ -44,7 +56,7 @@ It needs macOS 14 or later on Apple Silicon, and Python 3.11 or newer:
 
 ```bash
 uv venv --python 3.12 && uv pip install -r requirements.txt
-.venv/bin/python -m opendive
+.venv/bin/python -m deepdive
 ```
 
 macOS asks for **Microphone**, **Accessibility** and **Screen Recording**. Then add your API keys in **Settings › Accounts**; they
@@ -55,9 +67,9 @@ are kept in your Keychain.
 | **⌃⌥ T** | text mode, or back into its box |
 | **Esc Esc** | stop |
 
-Listening is switched on and off in the menu. **Stop Listening** ends everything at once, also what OpenDive is in the middle of.
+Listening is switched on and off in the menu. **Stop Listening** ends everything at once, also what DeepDive is in the middle of.
 
-To build **OpenDive.app** (its own Python inside), run `packaging/macos/build.sh`; see
+To build **DeepDive.app** (its own Python inside), run `packaging/macos/build.sh`; see
 [packaging/macos](packaging/macos/README.md).
 
 ## The code
@@ -68,8 +80,13 @@ To build **OpenDive.app** (its own Python inside), run `packaging/macos/build.sh
 | `fastcu/agent/` | DeepSeek, through Vercel |
 | `fastcu/ui/` | the orb, the text box, the bubble, the confirmation card, Settings |
 | `fastcu/mac/` | the focused field, the windows, the menu commands and the installed apps |
-| `opendive/` | the app: start, permissions |
+| `deepdive/` | the app: start, permissions |
+
+## Credits
+
+DeepDive is heavily inspired by [OpenDive](https://github.com/sahilmahendrakar/opendive) by [Sahil Mahendrakar](https://github.com/sahilmahendrakar).
+It began as a copy of that project, and its code and its bird icon come from there. Thank you, Sahil. DeepDive is a separate project: please report its problems here, not there.
 
 ## License
 
-MIT
+MIT, as the original. The copyright notice in [LICENSE](LICENSE) stays with every copy.

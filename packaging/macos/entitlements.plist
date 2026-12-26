@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Hardened-runtime exceptions for OpenDive.app (packaging/macos/sign.sh). Not sandboxed: Accessibility
+<!-- Hardened-runtime exceptions for DeepDive.app (packaging/macos/sign.sh). Not sandboxed: Accessibility
      control of other apps is not possible from the App Sandbox.
      - allow-jit / allow-unsigned-executable-memory: Python's ctypes and PyObjC build call trampolines at run
        time (libffi).

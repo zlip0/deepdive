@@ -18,7 +18,7 @@ EVENTS (every event also has "v" and "t", seconds since the start):
   confirm_result id, answer ("yes" | "no")
   agent          the reasoning model works on it: phase ("start" | "plan" | "end"), label (its name), text (plan: what it does
                  now), status (end: AGENT_STATUSES, else null)
-  reply          kind (REPLIES), text, sub: what OpenDive says, in a bubble of its own. An empty text takes the bubble away
+  reply          kind (REPLIES), text, sub: what DeepDive says, in a bubble of its own. An empty text takes the bubble away
   typing         on: text mode. On: there is a text box, and it has the keyboard now (sent again to give it back)
   note           text, sub: heard while it works; not shown
   level          level (0..1): the microphone, about 12 times a second while listening

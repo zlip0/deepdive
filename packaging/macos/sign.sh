@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Sign OpenDive.app inside out: every Mach-O file in the bundle, then the app with its entitlements.
+# Sign DeepDive.app inside out: every Mach-O file in the bundle, then the app with its entitlements.
 #
-#   packaging/macos/sign.sh [path/to/OpenDive.app]
-#   OPENDIVE_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" packaging/macos/sign.sh
+#   packaging/macos/sign.sh [path/to/DeepDive.app]
+#   DEEPDIVE_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" packaging/macos/sign.sh
 #
-# OPENDIVE_SIGN_IDENTITY "-" (what build.sh uses by default) signs ad-hoc: the app runs on this Mac, but
-# macOS forgets its permissions at every rebuild and other Macs refuse it. A Developer ID identity signs with
+# DEEPDIVE_SIGN_IDENTITY "-" (what build.sh uses by default) signs ad-hoc: the app runs on this Mac, but
+# macOS forgets its permissions at every rebuild. A Developer ID identity signs with
 # the hardened runtime and a secure timestamp, which notarization requires. Any other name is a certificate made on
-# this Mac: other Macs refuse the app too, but every build counts as the same app here and keeps its permissions.
+# this Mac: other Macs ask before they open it (Open Anyway), but every build counts as the same app and keeps its permissions.
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 TARGET="${1:-$APP}"
-IDENTITY="${OPENDIVE_SIGN_IDENTITY:-}"
+IDENTITY="${DEEPDIVE_SIGN_IDENTITY:-}"
 ENTITLEMENTS="$PACKAGING/entitlements.plist"
 [[ -d "$TARGET" ]] || die "no app at $TARGET (run build.sh first)"
 if [[ -z "$IDENTITY" ]]; then
   IDENTITY="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)"
-  [[ -n "$IDENTITY" ]] || die "no Developer ID Application certificate in the keychain (see packaging/macos/README.md), or set OPENDIVE_SIGN_IDENTITY=- for ad-hoc"
+  [[ -n "$IDENTITY" ]] || die "no Developer ID Application certificate in the keychain (see packaging/macos/README.md), or set DEEPDIVE_SIGN_IDENTITY=- for ad-hoc"
 fi
 
 JOBS=8
@@ -24,7 +24,7 @@ if [[ "$IDENTITY" == "-" ]]; then
   step "Signing ad-hoc (this Mac only)"
   OPTS=(--force --sign -)
 elif [[ "$IDENTITY" != "Developer ID Application:"* ]]; then
-  step "Signing with $IDENTITY (this Mac only)"
+  step "Signing with $IDENTITY (not notarized: other Macs ask first)"
   OPTS=(--force --sign "$IDENTITY" --timestamp=none)
   JOBS=1                                 # several at once can fail while the keychain asks whether codesign may use the key
 else
@@ -44,7 +44,7 @@ while IFS= read -r -d '' f; do
     *Mach-O*) echo "$f" >> "$LIST.lib" ;;
   esac
 done < <(find "$TARGET/Contents" -type f \( -name '*.so' -o -name '*.dylib' -o -perm -u+x \) \
-           ! -path "$TARGET/Contents/MacOS/OpenDive" -print0)
+           ! -path "$TARGET/Contents/MacOS/DeepDive" -print0)
 cat "$LIST.lib" "$LIST.exe" > "$LIST"
 echo "$(wc -l < "$LIST" | tr -d ' ') Mach-O files"
 if [[ -s "$LIST.lib" ]]; then

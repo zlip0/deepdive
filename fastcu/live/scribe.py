@@ -4,7 +4,7 @@
 
 It is a Recognizer (fastcu.live.voice): start() / feed(chunk) -> [hyp per 80 ms step] / finish() -> hyp.
 
-What leaves the Mac while Scribe is on: the audio of an utterance, from the moment OpenDive is listening
+What leaves the Mac while Scribe is on: the audio of an utterance, from the moment DeepDive is listening
 (`may_send`) and hears speech until the command ends. Not the silence between commands. Nothing else is sent: no screen content, no names.
 
 When Scribe can't answer (no key, offline, an error, no final text in time) nothing else hears the audio: `on_fail`
@@ -250,7 +250,7 @@ class Connection:
     def _run(self) -> None:
         sock = None
         try:
-            sock, rest = dial(self.url, {"xi-api-key": self.key, "User-Agent": "OpenDive"}, self.timeout)
+            sock, rest = dial(self.url, {"xi-api-key": self.key, "User-Agent": "DeepDive"}, self.timeout)
             self._loop(sock, Frames(), rest)
             why = ScribeError("the connection was closed")
         except ScribeError as e:

@@ -196,7 +196,7 @@ html.fc-opaque, html.fc-opaque body { background: var(--glass-solid); }
 .fc-stop:active { transform: scale(0.92); }
 .fc-stop:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
 
-/* ------------------------------------------------------------------ the bubble: what OpenDive says */
+/* ------------------------------------------------------------------ the bubble: what DeepDive says */
 
 .fc-bubble-wrap { display: none; padding: 10px 0 0; }
 .fc-bubble-wrap.open, .fc-bubble-wrap.closing { display: flex; justify-content: center; }

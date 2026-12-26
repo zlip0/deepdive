@@ -247,7 +247,7 @@ def test_noise_that_is_no_speech_is_an_empty_command_not_a_failure(made):
     assert listen(rec, SAY) == [] and said == [] and rec.last_error == "" and srv.commits == 1
 
 
-def test_nothing_leaves_the_mac_before_opendive_listens(made):
+def test_nothing_leaves_the_mac_before_deepdive_listens(made):
     on = [False]
     rec, srv, said, _ = made(may_send=lambda: on[0])
     assert listen(rec, SAY) == []                                  # not listening

@@ -1,4 +1,4 @@
-"""Runs OpenDive's pages in the web view the app uses (WKWebView), in a window that is never shown. Started by test_pages.py:
+"""Runs DeepDive's pages in the web view the app uses (WKWebView), in a window that is never shown. Started by test_pages.py:
 reads {"checks": [[page, start script, script, picture or null, dark], ...]} from stdin, writes what each script returned."""
 import json
 import os

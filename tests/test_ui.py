@@ -182,7 +182,7 @@ def test_a_question_asked_after_a_stop_is_a_no_without_waiting():
     assert sess.ask("Empty the Trash?", "") is False and time.monotonic() - t < 0.5
 
 
-def test_what_opendive_says_and_its_question_that_goes_when_it_is_answered():
+def test_what_deepdive_says_and_its_question_that_goes_when_it_is_answered():
     seen = []
     tr = Translator(seen.append)
     sess = SE.Session(Pilot(), H.Hands(object()), out=lambda t: None, observer=tr)
@@ -471,7 +471,7 @@ def test_what_still_waited_when_it_was_stopped_is_dropped():
 # ---------------------------------------------------------------- the start options and the pages' files
 
 def test_how_the_app_is_started(monkeypatch):
-    import opendive.__main__ as M
+    import deepdive.__main__ as M
     from fastcu.live import __main__ as cli
     seen = []
     ap = cli.build_parser()

@@ -1,4 +1,4 @@
-"""OpenDive.app (packaging/macos): the app entry point, where it keeps its files, and the bundle's settings."""
+"""DeepDive.app (packaging/macos): the app entry point, where it keeps its files, and the bundle's settings."""
 import os
 import plistlib
 import re
@@ -7,9 +7,9 @@ import tomllib
 
 import pytest
 
-import opendive
-from opendive import app as A
-from opendive import permissions as PP
+import deepdive
+from deepdive import app as A
+from deepdive import permissions as PP
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAC = os.path.join(REPO, "packaging", "macos")
@@ -23,19 +23,19 @@ def _config() -> dict[str, str]:
 
 def test_the_version_is_the_same_in_the_package_and_pyproject():
     with open(os.path.join(REPO, "pyproject.toml"), "rb") as f:
-        assert tomllib.load(f)["project"]["version"] == opendive.__version__
+        assert tomllib.load(f)["project"]["version"] == deepdive.__version__
 
 
-def test_info_plist_is_valid_and_asks_for_what_opendive_uses():
+def test_info_plist_is_valid_and_asks_for_what_deepdive_uses():
     cfg = _config()
     with open(os.path.join(MAC, "Info.plist.in")) as f:
         text = f.read()
     assert set(re.findall(r"@(\w+)@", text)) == {"BUNDLE_ID", "VERSION", "BUILD", "MIN_MACOS"}   # what build.sh fills
-    filled = (text.replace("@BUNDLE_ID@", cfg["OPENDIVE_BUNDLE_ID"]).replace("@VERSION@", opendive.__version__)
-              .replace("@BUILD@", "7").replace("@MIN_MACOS@", cfg["OPENDIVE_MIN_MACOS"]))
+    filled = (text.replace("@BUNDLE_ID@", cfg["DEEPDIVE_BUNDLE_ID"]).replace("@VERSION@", deepdive.__version__)
+              .replace("@BUILD@", "7").replace("@MIN_MACOS@", cfg["DEEPDIVE_MIN_MACOS"]))
     p = plistlib.loads(filled.encode())
-    assert p["CFBundleExecutable"] == "OpenDive" and p["CFBundleIconFile"] == "OpenDive"   # MacOS/OpenDive, OpenDive.icns
-    assert p["CFBundleIdentifier"] == "com.sahilmahendrakar.opendive"
+    assert p["CFBundleExecutable"] == "DeepDive" and p["CFBundleIconFile"] == "DeepDive"   # MacOS/DeepDive, DeepDive.icns
+    assert p["CFBundleIdentifier"] == "com.zlip0.deepdive"
     assert p["LSUIElement"] is True                    # a menu-bar app, like the interface's accessory policy
     assert p["NSMicrophoneUsageDescription"] and p["NSAppleEventsUsageDescription"]
     assert p["LSMinimumSystemVersion"] == "14.0"
@@ -67,10 +67,10 @@ def test_the_bundled_python_is_pinned_by_sha256():
 
 def test_the_data_folder_and_log_default_to_the_mac_places_and_follow_the_environment(tmp_path):
     home = os.path.expanduser("~")
-    assert A.data_dir({}) == os.path.join(home, "Library", "Application Support", "OpenDive")
-    assert A.log_path({}) == os.path.join(home, "Library", "Logs", "OpenDive", "opendive.log")
+    assert A.data_dir({}) == os.path.join(home, "Library", "Application Support", "DeepDive")
+    assert A.log_path({}) == os.path.join(home, "Library", "Logs", "DeepDive", "deepdive.log")
     assert A.data_dir({"FASTCU_HOME": str(tmp_path)}) == str(tmp_path)
-    assert A.log_path({"OPENDIVE_LOG": str(tmp_path / "x.log")}) == str(tmp_path / "x.log")
+    assert A.log_path({"DEEPDIVE_LOG": str(tmp_path / "x.log")}) == str(tmp_path / "x.log")
 
 
 def test_the_app_works_in_its_own_folder(tmp_path, monkeypatch):
@@ -82,7 +82,7 @@ def test_the_app_works_in_its_own_folder(tmp_path, monkeypatch):
 
 
 def test_the_log_keeps_its_last_lines_and_rotates(tmp_path):
-    path = str(tmp_path / "logs" / "opendive.log")
+    path = str(tmp_path / "logs" / "deepdive.log")
     log = A.TailLog(path, keep=3)
     log.write("one\ntwo\n")
     log.write("three\nfour\nfi")
@@ -97,7 +97,7 @@ def test_the_log_keeps_its_last_lines_and_rotates(tmp_path):
 
 def test_why_not_started_names_the_known_causes():
     from fastcu.live.__main__ import NEEDS_ACCESSIBILITY
-    assert "Accessibility" in A.why_not_started([NEEDS_ACCESSIBILITY + ". Turn on OpenDive"])
+    assert "Accessibility" in A.why_not_started([NEEDS_ACCESSIBILITY + ". Turn on DeepDive"])
     assert "microphone" in A.why_not_started(["voice: no input device"])
     wall = ["Traceback (most recent call last):", '  File "x.py", line 1', "FileNotFoundError: x.json"]
     assert A.why_not_started(wall) == A.why_not_started([]) == "Something went wrong while starting. Try opening it again."
@@ -107,8 +107,8 @@ def test_why_not_started_names_the_known_causes():
 def app_env(tmp_path, monkeypatch):
     monkeypatch.chdir(REPO)
     monkeypatch.setenv("FASTCU_HOME", str(tmp_path / "data"))
-    monkeypatch.setenv("OPENDIVE_LOG", str(tmp_path / "opendive.log"))
-    monkeypatch.delenv("OPENDIVE_NO_DIALOGS", raising=False)
+    monkeypatch.setenv("DEEPDIVE_LOG", str(tmp_path / "deepdive.log"))
+    monkeypatch.delenv("DEEPDIVE_NO_DIALOGS", raising=False)
     alerts = []
     monkeypatch.setattr(A, "alert", lambda title, text, critical=False, buttons=("OK",):
                         alerts.append((title, text, critical)) and 0)
@@ -116,9 +116,9 @@ def app_env(tmp_path, monkeypatch):
     return tmp_path, alerts
 
 
-def test_main_runs_opendive_with_the_arguments_and_says_why_it_stopped(app_env, monkeypatch):
+def test_main_runs_deepdive_with_the_arguments_and_says_why_it_stopped(app_env, monkeypatch):
     tmp_path, alerts = app_env
-    import opendive.__main__ as M
+    import deepdive.__main__ as M
     seen = []
 
     def run(args):
@@ -130,24 +130,24 @@ def test_main_runs_opendive_with_the_arguments_and_says_why_it_stopped(app_env, 
     monkeypatch.setattr(sys, "stderr", open(os.devnull, "w"))        # not a terminal: output goes to the log
     assert A.main(["-psn_0_42", "--no-voice"]) == 2
     assert seen == [["--no-voice"]]
-    assert alerts[-1][0] == "OpenDive couldn't start" and "microphone" in alerts[-1][1] and alerts[-1][2]
-    assert "no input device" in open(tmp_path / "opendive.log").read()
+    assert alerts[-1][0] == "DeepDive couldn't start" and "microphone" in alerts[-1][1] and alerts[-1][2]
+    assert "no input device" in open(tmp_path / "deepdive.log").read()
     alerts.clear()
     monkeypatch.setattr(M, "run", lambda args: 0)
     assert A.main([]) == 0 and alerts == []                          # it started: no dialog
     monkeypatch.setattr(M, "run", lambda args: 3)
-    monkeypatch.setenv("OPENDIVE_NO_DIALOGS", "1")
+    monkeypatch.setenv("DEEPDIVE_NO_DIALOGS", "1")
     assert A.main([]) == 3 and alerts == []                          # scripted check: no dialog
 
 
 def test_main_waits_for_permissions_and_starts_again_when_accessibility_is_off(app_env, monkeypatch):
     tmp_path, alerts = app_env
-    import opendive.__main__ as M
+    import deepdive.__main__ as M
     monkeypatch.setattr(sys, "stdout", sys.stdout)
     monkeypatch.setattr(sys, "stderr", open(os.devnull, "w"))
     asked = []
     monkeypatch.setattr(A, "permissions_ok", lambda args: asked.append(args) or False)
-    monkeypatch.setattr(M, "run", lambda args: pytest.fail("quit in the permissions window: OpenDive must not start"))
+    monkeypatch.setattr(M, "run", lambda args: pytest.fail("quit in the permissions window: DeepDive must not start"))
     assert A.main([]) == 0
     runs = []
 
@@ -165,7 +165,7 @@ def test_main_waits_for_permissions_and_starts_again_when_accessibility_is_off(a
 def test_permissions_asked_for_follow_the_voice_flags():
     assert PP.needed([]) == [PP.ACCESSIBILITY, PP.MICROPHONE, PP.SCREEN]
     assert PP.needed(["--no-voice"]) == PP.needed(["--voice-file", "x.wav"]) == [PP.ACCESSIBILITY, PP.SCREEN]
-    assert PP.title(2) == "OpenDive needs two permissions" and PP.title(1) == "OpenDive needs one permission"
+    assert PP.title(2) == "DeepDive needs two permissions" and PP.title(1) == "DeepDive needs one permission"
     assert PP.ACCESSIBILITY.url.endswith("?Privacy_Accessibility") and PP.MICROPHONE.url.endswith("?Privacy_Microphone")
     assert PP.SCREEN.url.endswith("?Privacy_ScreenCapture")
     assert all(len(p.why) <= 48 for p in (PP.ACCESSIBILITY, PP.MICROPHONE, PP.SCREEN))   # one short line each
@@ -177,7 +177,7 @@ def test_help_prints_and_exits_without_windows(app_env, monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         A.main(["--help"])
     assert e.value.code == 0 and alerts == []
-    assert "OpenDive" in capsys.readouterr().out
+    assert "DeepDive" in capsys.readouterr().out
     assert not os.path.exists(tmp_path / "data")                    # nothing written either
 
 
@@ -187,14 +187,14 @@ def test_every_objective_c_class_has_its_own_name():
     names = []
     from pathlib import Path
     root = Path(REPO)
-    for f in sorted((root / "opendive").glob("*.py")) + sorted((root / "fastcu").rglob("*.py")):
+    for f in sorted((root / "deepdive").glob("*.py")) + sorted((root / "fastcu").rglob("*.py")):
         names += re.findall(r"^class (\w+)\((?:Foundation|AppKit|objc)\.NS\w+\)", f.read_text(), re.M)
     assert len(names) == len(set(names)), sorted(n for n in names if names.count(n) > 1)
-    assert "OpenDivePermissionsTarget" in names
+    assert "DeepDivePermissionsTarget" in names
 
 
 def test_the_menu_bar_shows_the_bird():
-    """The menu-bar item uses OpenDive's bird (a template image), shipped next to the app icon."""
+    """The menu-bar item uses DeepDive's bird (a template image), shipped next to the app icon."""
     from pathlib import Path
     root = Path(REPO)
     assert (root / "assets/icon/MenuBarIconTemplate.png").is_file() and (root / "assets/icon/MenuBarIconTemplate@2x.png").is_file()
@@ -208,11 +208,11 @@ def test_opening_the_app_again_shows_settings():
 
 
 def test_everything_the_app_starts_is_in_the_folders_it_ships():
-    """build.sh copies fastcu/ and opendive/: nothing may import from elsewhere in the repository."""
+    """build.sh copies fastcu/ and deepdive/: nothing may import from elsewhere in the repository."""
     import ast
     from pathlib import Path
     ours = {"tests", "scripts", "packaging", "assets"}
-    for f in [*Path(REPO, "fastcu").rglob("*.py"), *Path(REPO, "opendive").rglob("*.py")]:
+    for f in [*Path(REPO, "fastcu").rglob("*.py"), *Path(REPO, "deepdive").rglob("*.py")]:
         for n in ast.walk(ast.parse(f.read_text())):
             names = [a.name for a in n.names] if isinstance(n, ast.Import) else [n.module or ""] if isinstance(n, ast.ImportFrom) else []
             assert not {x.split(".")[0] for x in names} & ours, f

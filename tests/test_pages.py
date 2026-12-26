@@ -30,7 +30,7 @@ function lvl() { return parseFloat($(".fc-cap").style.getPropertyValue("--lvl") 
 function layout() { return sent.filter(function (c) { return c.cmd === "layout"; }).pop(); }
 """
 SET_START = """window.sent = [];
-Object.defineProperty(window, "webkit", { value: { messageHandlers: { opendive: { postMessage: function (c) { sent.push(c); } } } } });"""
+Object.defineProperty(window, "webkit", { value: { messageHandlers: { deepdive: { postMessage: function (c) { sent.push(c); } } } } });"""
 SET_HELP = """
 var $ = function (s) { return document.querySelector(s); }, app = function () { return $("#app").textContent; };
 function click(s) { var n = $(s); if (!n) throw new Error("no " + s); n.click(); }
@@ -66,7 +66,7 @@ def state(saved=(), **changes):
     s = p.state()
     s["pane"] = changes.pop("pane", "models")
     s["settings"].update(changes)
-    return "opendive.update(" + json.dumps(s) + ");"
+    return "deepdive.update(" + json.dumps(s) + ");"
 
 
 TEXT = HELLO + ev("typing", on=True)
@@ -77,7 +77,7 @@ CHECKS = {
     "a text box that stays, with stop beside it": (
         "hud", TEXT + "go(60000); var b = $('.fc-input'), s = getComputedStyle($('.fc-stop'));"
         "return [up(), b.placeholder, document.activeElement === b, s.display, getComputedStyle($('.fc-orb')).display, $('.fc-cap').offsetWidth, layout().touch];",
-        [True, "Tell OpenDive what to do", True, "grid", "none", 320, True]),
+        [True, "Tell DeepDive what to do", True, "grid", "none", 320, True]),
     "return sends what is written": (
         "hud", TEXT + WRITE + "key('Enter'); write('o'); write('open notes'); key('Enter'); key('Enter'); return [cmds(), box.value];",
         [[{"v": 1, "cmd": "draft"}, {"v": 1, "cmd": "say", "text": "open notes"}], ""]),
@@ -90,7 +90,7 @@ CHECKS = {
         "hud", TEXT + ev("agent", phase="start", label="DeepSeek", text="", status=None) + ev("agent", phase="plan", label="DeepSeek", text="Opening the email", status=None)
         + ev("note", text="hello", sub="Taking that into account") + ev("result", action=2, status="failed", label="Couldn’t open Notes", why="it is not there")
         + ev("agent", phase="end", label="DeepSeek", text="", status="done") + "var a = [$('.fc-input').placeholder, bubble(), $('.fc-hud').textContent.trim()];"
-        + ev("reply", kind="problem", text="I got stuck.", sub="") + "return a.concat(bubble());", ["Tell OpenDive what to do", None, "", "I got stuck."]),
+        + ev("reply", kind="problem", text="I got stuck.", sub="") + "return a.concat(bubble());", ["Tell DeepDive what to do", None, "", "I got stuck."]),
     "escape leaves the box and keeps what is written; it never ends text mode": (
         "hud", TEXT + WRITE + "write('half'); sent.length = 0; key('Escape'); go(100); key('Escape'); return [cmds(), box.value];", [[{"v": 1, "cmd": "leave"}] * 2, "half"]),
     "a card in text mode: return, escape, or a written answer": (

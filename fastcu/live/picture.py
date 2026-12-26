@@ -1,6 +1,6 @@
 """Pictures of the screen for the models, made in memory and never written to disk or to the trace.
 
-The whole display the front window is on, as the person sees it, without OpenDive's own windows. It needs the Screen
+The whole display the front window is on, as the person sees it, without DeepDive's own windows. It needs the Screen
 Recording permission and never asks for it.
 """
 from __future__ import annotations
@@ -45,7 +45,7 @@ def encode(px, max_side: int = SCREEN_SIDE, quality: int = QUALITY) -> tuple[byt
 
 
 class Display:
-    """Pictures of the display the front window is on, as the person sees it, without OpenDive's own windows."""
+    """Pictures of the display the front window is on, as the person sees it, without DeepDive's own windows."""
 
     def __init__(self, quartz=None, side: int = SCREEN_SIDE, clock=time.monotonic, sleep=time.sleep):
         if quartz is None:
@@ -54,7 +54,7 @@ class Display:
         self.seen = None                             # the display the last sample was of
 
     def allowed(self) -> bool:
-        """Is Screen Recording on for OpenDive? (Asks nothing.)"""
+        """Is Screen Recording on for DeepDive? (Asks nothing.)"""
         try:
             return bool(self.Q.CGPreflightScreenCaptureAccess())
         except AttributeError:

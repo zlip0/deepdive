@@ -1,4 +1,4 @@
-"""OpenDive's settings: one small file, ~/.config/fastcu/settings.toml, written by the Settings window.
+"""DeepDive's settings: one small file, ~/.config/fastcu/settings.toml, written by the Settings window.
 
     [handoff]                  # the reasoning model: DeepSeek V4.1 Flash
     mode = "online"            # "local": off

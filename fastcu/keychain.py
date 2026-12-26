@@ -1,6 +1,6 @@
 """API keys, kept out of the settings file.
 
-On macOS they are in the login Keychain (generic passwords, service "OpenDive"), written and read with Apple's own
+On macOS they are in the login Keychain (generic passwords, service "DeepDive"), written and read with Apple's own
 /usr/bin/security tool. A key never appears on a command line: the commands go to `security -i` on its standard input, and
 the value is base64 (no quoting questions). Elsewhere (Linux, the tests) a file next to the settings file, readable by its
 owner only, stands in. Nothing here logs or prints a key. An environment variable (AI_GATEWAY_API_KEY ...) wins.
@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 
-SERVICE = "OpenDive"
+SERVICE = "DeepDive"
 ELEVENLABS_KEY = "elevenlabs-api-key"      # Scribe
 VERCEL_KEY = "vercel-api-key"              # DeepSeek
 ENV = {ELEVENLABS_KEY: "ELEVENLABS_API_KEY", VERCEL_KEY: "AI_GATEWAY_API_KEY"}
@@ -233,7 +233,7 @@ def looks_like(name: str, value: str) -> str:
     if any(c.isspace() for c in v):
         return "A key has no spaces in it."
     if v.startswith("sk-ant-"):
-        return "That is an Anthropic key, which OpenDive doesn't use."
+        return "That is an Anthropic key, which DeepDive doesn't use."
     if len(v) < 20:
         return "That key looks too short."
     return ""

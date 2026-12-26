@@ -1,4 +1,4 @@
-/* OpenDive Settings: the page. It draws the state the host sends (window.opendive.update(state)) and sends one
+/* DeepDive Settings: the page. It draws the state the host sends (window.deepdive.update(state)) and sends one
    small command per change (send({cmd: ...})); the host (fastcu/ui/prefs.py, through the Mac shell) applies it at
    once and sends the new state back. Nothing is decided here; no key is ever in the state. */
 (function () {
@@ -11,10 +11,10 @@
 
   // ------------------------------------------------------------------ the host
   function send(c) {
-    var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.opendive;
+    var h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.deepdive;
     if (h) h.postMessage(c);
   }
-  window.opendive = {
+  window.deepdive = {
     update: function (state) { S = state; render(); },
     pane: function (p) { if (S) { S.pane = p; render(); } send({ cmd: "pane", pane: p }); }
   };
@@ -51,7 +51,7 @@
     var foot = missing.length ? '<span class="dot orange"></span>No key yet: ' + esc(missing.join(", "))
       : '<span class="dot cloud"></span>Online: ' + esc(on.map(function (a) { return a[1]; }).join(", "));
     return '<nav class="sidebar"><div class="drag" data-drag></div>' +
-      '<div class="brand" data-drag><div class="brand-mark"><img class="app-icon" alt="" draggable="false" src="icon-64.png"></div><div><div class="brand-name">OpenDive</div>' +
+      '<div class="brand" data-drag><div class="brand-mark"><img class="app-icon" alt="" draggable="false" src="icon-64.png"></div><div><div class="brand-name">DeepDive</div>' +
       '<div class="brand-sub">' + esc(S.version || "Settings") + '</div></div></div>' +
       '<div class="nav" role="tablist" aria-orientation="vertical">' + PANES.map(function (p) {
         return '<button' + attr({ role: "tab", "data-pane": p[0], "aria-current": S.pane === p[0] ? "page" : null,
@@ -100,13 +100,13 @@
 
   function models() {
     var v = S.settings, online = v["handoff.mode"] === "online", p = v["handoff.provider"];
-    var speech = !saved("elevenlabs") ? status("warn", "Needs an ElevenLabs key. OpenDive can't hear you until then.")
+    var speech = !saved("elevenlabs") ? status("warn", "Needs an ElevenLabs key. DeepDive can't hear you until then.")
       : S.speech ? trouble(S.speech) : '<div class="row-status muted">Voice is off in this run.</div>';
     var reasoning = online ? esc(provider(p).model) + ' <span class="job-sub">' + esc(providerName(p)) + '</span>' : '<span class="muted">Off</span>';
-    var under = !online ? status("err", "OpenDive can't do anything while this is off.") :
-      (saved(p) ? "" : status("warn", "Needs a " + providerName(p) + " key. OpenDive can't act until then.")) +
+    var under = !online ? status("err", "DeepDive can't do anything while this is off.") :
+      (saved(p) ? "" : status("warn", "Needs a " + providerName(p) + " key. DeepDive can't act until then.")) +
       '<div class="row-status row-check">' + check("handoff.ask_first", v["handoff.ask_first"], "Ask before each request goes to it") + '</div>';
-    return '<h1 class="pane-title">Models</h1><p class="pane-lede">The models OpenDive uses for each job. When one can\'t be used, OpenDive says so and does nothing.</p>' +
+    return '<h1 class="pane-title">Models</h1><p class="pane-lede">The models DeepDive uses for each job. When one can\'t be used, DeepDive says so and does nothing.</p>' +
       '<div class="jobs">' +
       job(I.mic, "Speech to text", "Scribe v3 Live", speech, "Details", "speech") +
       job(I.models, "Looking, acting and replying", reasoning, under, online ? "Change" : "Set Up", "reasoning") +
@@ -120,20 +120,20 @@
   function sheetBody(name) {
     if (name === "speech") return ["Speech to text", "Turns your voice into words.", '<div class="group">' +
       row("Scribe v3 Live", "ElevenLabs' live speech model.", account("elevenlabs")) + '</div>',
-      "While OpenDive listens, the audio goes to ElevenLabs. Nothing is sent when it isn't listening."];
+      "While DeepDive listens, the audio goes to ElevenLabs. Nothing is sent when it isn't listening."];
     return reasoningSheet();
   }
 
   // where the model is asked (or Off), and how much it thinks; what is picked applies at once
   function reasoningSheet() {
     var v = S.settings, online = v["handoff.mode"] === "online", p = v["handoff.provider"];
-    var rows = row("Provider", online ? esc(provider(p).note) : "OpenDive can't do anything or talk back while this is off.", (online ? account(p) : "") +
+    var rows = row("Provider", online ? esc(provider(p).note) : "DeepDive can't do anything or talk back while this is off.", (online ? account(p) : "") +
       pick("provider", [["off", "Off"]].concat(S.providers.map(function (x) { return [x.id, x.name]; })), online ? p : "off", "Provider"));
     if (online) rows += row("Thinking", "Off is the fastest. More thinking makes every step take longer.",
       pick("handoff.thinking", [["off", "Off"], ["low", "Low"], ["high", "High"], ["max", "Max"]], v["handoff.thinking"], "Thinking"));
     return [online ? provider(p).model : "Looking, acting and replying", "Works out what to do from what's on your screen, and talks to you.", '<div class="group">' + rows + '</div>',
-      !online ? "" : "Each time you pause while OpenDive listens, even briefly before you go on talking, and again at each step, this goes to " + provider(p).to +
-        ": a picture of the display you're using, with everything on it, also private windows and notifications; the picture before its last steps; the names of the menu commands of the app in front; and everything heard since you started listening, also talk that wasn't meant for OpenDive, with what it did, typed and said. OpenDive forgets all of it when you stop listening."];
+      !online ? "" : "Each time you pause while DeepDive listens, even briefly before you go on talking, and again at each step, this goes to " + provider(p).to +
+        ": a picture of the display you're using, with everything on it, also private windows and notifications; the picture before its last steps; the names of the menu commands of the app in front; and everything heard since you started listening, also talk that wasn't meant for DeepDive, with what it did, typed and said. DeepDive forgets all of it when you stop listening."];
   }
   function check(key, on, text) {
     return '<label class="check"><button class="checkbox' + (on ? " on" : "") + '" role="checkbox"' + attr({ "aria-checked": on ? "true" : "false", "data-switch": key }) + '></button>' + esc(text) + '</label>';
@@ -240,12 +240,12 @@
 
   document.addEventListener("click", function (e) {
     var t = e.target, el;
-    if ((el = closest(t, "[data-pane]"))) { sheet = null; adding = null; return window.opendive.pane(el.getAttribute("data-pane")); }
+    if ((el = closest(t, "[data-pane]"))) { sheet = null; adding = null; return window.deepdive.pane(el.getAttribute("data-pane")); }
     if ((el = closest(t, "[data-sheet]"))) { sheet = el.getAttribute("data-sheet"); return render(); }
     if (closest(t, "[data-sheet-done]") || (t.hasAttribute && t.hasAttribute("data-sheet-close"))) { sheet = null; return render(); }
     if ((el = closest(t, "[data-connect]"))) {
       sheet = null; adding = el.getAttribute("data-connect");
-      return window.opendive.pane("accounts");
+      return window.deepdive.pane("accounts");
     }
     if ((el = closest(t, "[data-add]"))) { adding = el.getAttribute("data-add"); return render(); }
     if (closest(t, "[data-add-cancel]")) { if (adding) drafts["key-" + adding] = ""; adding = null; return render(); }

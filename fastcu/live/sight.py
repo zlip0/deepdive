@@ -1,4 +1,4 @@
-"""What OpenDive does about a command: the reasoning model looks, decides and points, the hands act.
+"""What DeepDive does about a command: the reasoning model looks, decides and points, the hands act.
 
     said, at a pause -> the reasoning model(what was said, the screen) -> steps, each with its place on the screen
 
@@ -305,7 +305,7 @@ def app_like(said: str, apps: list[dict]) -> dict | None:
 # ------------------------------------------------------------------ the reasoning model
 
 def think(hear: bool = False) -> str:
-    """The instructions. hear: it also has to tell whether that was said to OpenDive, and all of it."""
+    """The instructions. hear: it also has to tell whether that was said to DeepDive, and all of it."""
     return THINK + (HEAR if hear else "")
 
 
@@ -379,7 +379,7 @@ class Pilot:
         self.display, self.reasoner, self.apps, self.clock = display, reasoner, apps, clock
         self.controls: list = []                   # the buttons and fields in the window in front, as last read
         self.menus = Menus()                       # the commands of the app in front, as last read
-        self.agreed: dict[str, dict] = {}              # what was heard -> the app the person said they meant (until OpenDive quits)
+        self.agreed: dict[str, dict] = {}              # what was heard -> the app the person said they meant (until DeepDive quits)
         self.turns = 0                             # questions to the reasoning model
         self.handoff = handoff
         self.doubted = None                        # a place that was not clicked, as nothing there can be: given again, it is meant
@@ -396,7 +396,7 @@ class Pilot:
 
     def run(self, said: str, session, whole: bool = False) -> str:
         """One command: DONE | UNFINISHED | IGNORED | FAILED | STOPPED. whole: it was unfinished, and no more words came.
-        Whoever types talks to OpenDive, and has finished."""
+        Whoever types talks to DeepDive, and has finished."""
         try:
             early, shot = self._ahead(said, session, whole)
             shot = shot or self._look(session)
@@ -412,7 +412,7 @@ class Pilot:
     def _look(self, session, commands: bool = True):
         """The screen now, and at the same time the commands of the app in front, unless only a place is looked for."""
         if self.display is None or not self.display.allowed():
-            raise Trouble("The screen", "Turn on Screen Recording for OpenDive in System Settings > Privacy & Security.")
+            raise Trouble("The screen", "Turn on Screen Recording for DeepDive in System Settings > Privacy & Security.")
         if not commands:
             session.front = session.hands.ops.front() or {}
             return self.display.place(session.front.get("pid"))
@@ -603,7 +603,7 @@ class Pilot:
 
     # -- a request, from the first answer to the last step
     def _reason(self, said: str, session, shot, hear: bool = False, whole: bool = False, early: Guess | None = None) -> str:
-        """hear: it also has to tell whether that was said to OpenDive, and all of it. whole: no more words are coming.
+        """hear: it also has to tell whether that was said to DeepDive, and all of it. whole: no more words are coming.
         early: the first question was asked already."""
         name, complete = self.reasoner()
         limits = getattr(session.handoff, "values", None) or {}
@@ -964,7 +964,7 @@ class Pilot:
         """first(step) is called when all is known and nothing is done yet; it may raise."""
         do = str(step.get("do"))
         if pressed(step) == "cmd-z" and self._own_change(session):
-            step["do"] = do = "put_back"           # an app's undo can take the person's last words along with OpenDive's
+            step["do"] = do = "put_back"           # an app's undo can take the person's last words along with DeepDive's
             first(step)
             return self._put_back(session)
         if do == "wait":
@@ -1123,7 +1123,7 @@ class Pilot:
                 return
 
     def _own_change(self, session) -> bool:
-        """Is the text where the keyboard is just as OpenDive left it?"""
+        """Is the text where the keyboard is just as DeepDive left it?"""
         here = None if session.dry_run else session.hands.text_here(session.front)
         kept = here and session.texts.last(*here)
         return bool(kept) and T.alike(kept.after, here[1])
@@ -1400,7 +1400,7 @@ class Pilot:
             if not url:
                 raise CantDo("that is not a web address")
             return hands.open_url(url, "Open " + re.sub(r"^https?://(www\.)?", "", url).rstrip("/")[:60])
-        raise CantDo(f"{do!r} is not something OpenDive can do")
+        raise CantDo(f"{do!r} is not something DeepDive can do")
 
 
 def perform(session, plan: H.Plan) -> H.Result:

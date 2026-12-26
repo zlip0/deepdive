@@ -15,7 +15,7 @@ Keys and the mouse:
     (the front app does not get it), it needs no permission, and Python runs only when it is pressed. If it can't be registered,
     the key monitor handles it. Listening is switched on and off in the menu;
   * Escape twice stops everything;
-  * the person's own key press or click while OpenDive acts stops it. Its own input is recognised by a mark on each event
+  * the person's own key press or click while DeepDive acts stops it. Its own input is recognised by a mark on each event
     (SYNTHETIC_MARK) or by the record of what it just posted (fastcu.live.macos.POSTED).
 """
 from __future__ import annotations
@@ -41,9 +41,9 @@ OPAQUE_RADIUS = 26.0                              # opaque mode: the window is t
 EVENT_NOT_HANDLED = -9874                         # eventNotHandledErr: let the next handler see the event
 STATUS_SYMBOL = "waveform.circle"                  # the menu-bar item when the bird's picture is missing
 TEXT_SHORTCUT = "ctrl-opt-t"                      # text mode
-PRODUCT = "OpenDive"                              # the name the person sees (menu bar, Quit); the code stays "fastcu"
+PRODUCT = "DeepDive"                              # the name the person sees (menu bar, Quit); the code stays "fastcu"
 ESC_ESC_S = 0.5
-WRITING_S = 1.5                                   # text mode: this long after a key OpenDive leaves the keyboard to the person
+WRITING_S = 1.5                                   # text mode: this long after a key DeepDive leaves the keyboard to the person
 SHORTCUT_DEBOUNCE_S = 0.3
 TICK_FAST_S, TICK_SLOW_S, TICK_REST_AFTER_S = 0.02, 0.25, 2.0   # the drain timer (Shell.set_tick)
 PANEL_FADE_IN_S, PANEL_FADE_OUT_S = 0.18, 0.22     # the panel's own fade (the material and the page), with the capsule's
@@ -69,11 +69,11 @@ def status_dot(state: str | None, listening: bool) -> str | None:
 
 
 def dock_icon(env=None) -> bool:
-    """A Dock icon for the app (OPENDIVE_APP), not for the developer copy; FASTCU_DOCK=1/0 overrides."""
+    """A Dock icon for the app (DEEPDIVE_APP), not for the developer copy; FASTCU_DOCK=1/0 overrides."""
     env = os.environ if env is None else env
     if env.get("FASTCU_DOCK") in ("0", "1"):
         return env["FASTCU_DOCK"] == "1"
-    return bool(env.get("OPENDIVE_APP"))
+    return bool(env.get("DEEPDIVE_APP"))
 STYLE_BORDERLESS, STYLE_NONACTIVATING = 0, 1 << 7  # NSWindowStyleMaskBorderless / ...NonactivatingPanel
 BACKING_BUFFERED = 2
 LEVEL_STATUS = 25                                 # NSStatusWindowLevel (kCGStatusWindowLevel)
@@ -351,7 +351,7 @@ def observe(ev, Quartz) -> dict:
 class KeyFocus:
     """When may the panel be the key window? Only while a card is up (Return and Escape answer it), during a click into it, or
     while the text box of text mode has the keyboard; else the keyboard stays with the front app. Methods return "make_key", "relinquish" or None for the shell to carry out.
-    Before OpenDive presses a key, `leave()`: its own keys must not land in the panel or answer the card."""
+    Before DeepDive presses a key, `leave()`: its own keys must not land in the panel or answer the card."""
 
     def __init__(self):
         self.card = self.clicking = self.box = False
@@ -501,7 +501,7 @@ def panel_frame(visible_frame, page_w: float, page_h: float) -> tuple:
 
 
 def room_below(frame, visible, island: float) -> tuple:
-    """Where on this screen OpenDive may draw: its visible frame, and never beside or behind the camera island (`island` points
+    """Where on this screen DeepDive may draw: its visible frame, and never beside or behind the camera island (`island` points
     high): with a hidden menu bar the visible frame reaches up there."""
     x, y, w, h = visible
     return x, y, w, min(y + h, frame[1] + frame[3] - island) - y
@@ -625,7 +625,7 @@ def objc_classes() -> dict:
             _guard(self.shell.step_back)
 
         def applicationShouldHandleReopen_hasVisibleWindows_(self, app, visible):
-            """Opening OpenDive again (Finder, Spotlight, the Dock) while it runs: its Settings window."""
+            """Opening DeepDive again (Finder, Spotlight, the Dock) while it runs: its Settings window."""
             _guard(self.shell.open_settings)
             return False
 
@@ -702,7 +702,7 @@ class Shell:
         app = AppKit.NSApplication.sharedApplication()
         # the Dock icon (the app): it never activates itself while listening or acting (the capsule is a
         # non-activating panel); only a window the person opens (Settings) brings it forward,
-        # and then OpenDive may act on its own Settings like any front app
+        # and then DeepDive may act on its own Settings like any front app
         app.setActivationPolicy_(NS_REGULAR if dock_icon() else NS_ACCESSORY)
         self.app = app
         self.handler = C["Handler"].alloc().init()
@@ -712,7 +712,7 @@ class Shell:
         # an accessory app that is never active is a candidate for App Nap: its timer would be coalesced
         # to seconds. The token is kept for the life of the shell.
         self.activity = AppKit.NSProcessInfo.processInfo().beginActivityWithOptions_reason_(
-            ACTIVITY_USER_INITIATED_ALLOW_IDLE_SLEEP, "OpenDive interface")
+            ACTIVITY_USER_INITIATED_ALLOW_IDLE_SLEEP, "DeepDive interface")
 
         # the HUD panel (created first: its web view decides whether this Mac gets the transparent look)
         self.look_at_screen()
@@ -936,7 +936,7 @@ class Shell:
         self.AppKit.NSWorkspace.sharedWorkspace().openURL_(NSURL.URLWithString_(url))
 
     def _bird_icon(self):
-        """OpenDive's bird as a menu-bar template image (assets/icon/MenuBarIconTemplate.png and @2x; in the app
+        """DeepDive's bird as a menu-bar template image (assets/icon/MenuBarIconTemplate.png and @2x; in the app
         they sit in Contents/Resources), or None when the files aren't there."""
         if getattr(self, "_bird", None) is not None:
             return self._bird or None
@@ -963,7 +963,7 @@ class Shell:
         return self._bird or None
 
     def _status_icon(self) -> None:
-        """OpenDive's bird (a template image macOS tints for light and dark menu bars). The name stays as
+        """DeepDive's bird (a template image macOS tints for light and dark menu bars). The name stays as
         tooltip and accessibility label; with no image at all, the name itself."""
         AppKit = self.AppKit
         b = self.status_item.button()
@@ -1066,7 +1066,7 @@ class Shell:
         self.engine.text()
 
     def look_at_screen(self) -> None:
-        """Which screen the person is at, and how much of it is free. It changes while OpenDive runs: another display, a menu bar
+        """Which screen the person is at, and how much of it is free. It changes while DeepDive runs: another display, a menu bar
         that hides."""
         s = self.AppKit.NSScreen.mainScreen()
         if s is None:                              # no display at all, for a moment

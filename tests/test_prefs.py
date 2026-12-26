@@ -1,4 +1,4 @@
-"""OpenDive Settings: its state and commands (fastcu/ui/prefs.py), the keys (fastcu/keychain.py), and the parts of the Mac
+"""DeepDive Settings: its state and commands (fastcu/ui/prefs.py), the keys (fastcu/keychain.py), and the parts of the Mac
 window that need no Mac (fastcu/ui/mac_settings.py). Nothing goes online and the real Keychain is never touched."""
 import base64
 import json
@@ -37,7 +37,7 @@ def test_keys_come_from_the_environment_first_and_are_only_ever_shown_masked(tmp
 @pytest.mark.parametrize("name, value, why", [
     (K.VERCEL_KEY, OAI, ""), (K.VERCEL_KEY, DS_KEY, ""), (K.ELEVENLABS_KEY, "0123456789abcdef0123", ""),
     (K.VERCEL_KEY, "", "Paste a key first."), (K.VERCEL_KEY, "sk-has space" + "x" * 20, "A key has no spaces in it."),
-    (K.VERCEL_KEY, "sk-ant-api03-" + "a" * 40, "That is an Anthropic key, which OpenDive doesn't use."),
+    (K.VERCEL_KEY, "sk-ant-api03-" + "a" * 40, "That is an Anthropic key, which DeepDive doesn't use."),
     (K.ELEVENLABS_KEY, "abc", "That key looks too short.")])
 def test_a_key_that_cant_be_one_is_said_before_it_is_saved(name, value, why):
     assert K.looks_like(name, value) == why
@@ -176,7 +176,7 @@ def test_checking_a_key(monkeypatch):
 
 def test_the_window_hands_the_page_plain_json_and_follows_the_double_click_setting():
     js = MS.update_js({"a": "line\u2028sep", "b": "</script>"})
-    start = "window.opendive && window.opendive.update("
+    start = "window.deepdive && window.deepdive.update("
     assert js.startswith(start) and js.isascii() and json.loads(js[len(start):-2]) == {"a": "line\u2028sep", "b": "</script>"}
     assert [MS.double_click_action(p) for p in (None, "Maximize", "Fill", "Minimize", "None")] == ["zoom", "zoom", "zoom", "minimize", "none"]
 

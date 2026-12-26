@@ -269,7 +269,7 @@ def test_the_panel_has_the_keyboard_only_while_a_card_is_up():
     f.on_event(ask)
     f.mouse_down(), f.mouse_up()
     assert f.check() is None                                # the card is still there
-    assert f.leave() == "relinquish" and not f.wants_key()  # before OpenDive presses keys: always given back
+    assert f.leave() == "relinquish" and not f.wants_key()  # before DeepDive presses keys: always given back
     f.mouse_down(), f.mouse_up()
     assert f.check() == "relinquish"
 
@@ -690,7 +690,7 @@ def test_shell_key_focus_for_the_card():
     out.put(_ev("confirm", id=2, what="Empty the Trash?", reason="x"))
     sh.drain()
     assert sh.panel.key
-    sh.leave_panel()                                                  # before OpenDive presses a key
+    sh.leave_panel()                                                  # before DeepDive presses a key
     assert not sh.panel.key and not sh.focus.wants_key() and sh._left.is_set()
 
 
@@ -821,7 +821,7 @@ def test_the_text_box_has_the_keyboard_until_a_request_is_sent_and_again_when_it
     sh, eng, out = _texting()
     assert eng.texts == 1 and sh.visible and sh.panel.key
     sh.on_command({"v": 1, "cmd": "say", "text": "open notes"})
-    assert not sh.panel.key and eng.cmds == [E.command("say", text="open notes")]      # the app in front has it while OpenDive looks
+    assert not sh.panel.key and eng.cmds == [E.command("say", text="open notes")]      # the app in front has it while DeepDive looks
     end = _ev("command", phase="end", utterance="open notes", stopped=False)
     sh.page_loaded(sh.views["hud"])
     out.put(end)
@@ -863,7 +863,7 @@ def test_in_text_mode_only_stop_ends_it():
     assert eng.stops[-1] == "stop" and not eng.tr.texting
 
 
-def test_opendives_keys_wait_for_someone_who_is_writing(monkeypatch):
+def test_deepdives_keys_wait_for_someone_who_is_writing(monkeypatch):
     sh, eng, out = _texting()
     sh.panel_key.set()
     t, slept = [M.time.monotonic()], []
@@ -939,8 +939,8 @@ def test_the_menu_bar_status_dot_and_the_dock_icon():
     assert M.status_dot("idle", True) == "faint" and M.status_dot("listening", True) == "faint"
     for st in ("thinking", "acting", "confirming"):
         assert M.status_dot(st, True) == "solid" and M.status_dot(st, False) == "solid"
-    assert M.dock_icon({"OPENDIVE_APP": "1"}) and not M.dock_icon({})
-    assert not M.dock_icon({"OPENDIVE_APP": "1", "FASTCU_DOCK": "0"}) and M.dock_icon({"FASTCU_DOCK": "1"})
+    assert M.dock_icon({"DEEPDIVE_APP": "1"}) and not M.dock_icon({})
+    assert not M.dock_icon({"DEEPDIVE_APP": "1", "FASTCU_DOCK": "0"}) and M.dock_icon({"FASTCU_DOCK": "1"})
 
 
 def test_giving_the_keyboard_back_after_a_confirm_holds_screen_updates():

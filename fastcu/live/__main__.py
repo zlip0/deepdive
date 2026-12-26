@@ -1,6 +1,6 @@
-"""Start OpenDive.
+"""Start DeepDive.
 
-  python -m opendive                       the app: microphone and interface (the same as --ui --voice here)
+  python -m deepdive                       the app: microphone and interface (the same as --ui --voice here)
   python -m fastcu.live < commands.txt     one command per line; says what it would do and does nothing
   python -m fastcu.live --execute          the same, and does it
   python -m fastcu.live --voice-file x.wav --execute      a recording instead of the microphone
@@ -16,7 +16,7 @@ import queue
 import sys
 import threading
 
-NEEDS_ACCESSIBILITY = "Accessibility permission is missing"          # opendive/app.py looks for it
+NEEDS_ACCESSIBILITY = "Accessibility permission is missing"          # deepdive/app.py looks for it
 EXIT_CONFIG, EXIT_NOT_MAC, EXIT_ACCESSIBILITY = 2, 2, 2
 
 
@@ -104,11 +104,11 @@ def main(argv=None, prog: str | None = None, description: str | None = None) -> 
     try:
         reader = MacReader()
     except MacUnavailable as e:
-        say(f"OpenDive can't run here: {e}")
+        say(f"DeepDive can't run here: {e}")
         return EXIT_NOT_MAC
     if not reader.trusted():
         reader.prompt_trust()
-        say(f"{NEEDS_ACCESSIBILITY}. Turn on OpenDive (or the terminal it was started from) in System Settings > Privacy & "
+        say(f"{NEEDS_ACCESSIBILITY}. Turn on DeepDive (or the terminal it was started from) in System Settings > Privacy & "
             "Security > Accessibility, then start it again.")
         return EXIT_ACCESSIBILITY
     return run(a, handoff, voice, reader)
@@ -137,10 +137,10 @@ def run(a, handoff, voice, reader) -> int:
             voice.warn = ui.problem
     sess = Session(S.Pilot(Display(), S.reasoner_of(handoff), apps, handoff=handoff), hands, trace=trace, dry_run=dry_run,
                    stop_words=(a.stop_word,), observer=ui, handoff=handoff, out=say if a.ui else print)
-    say(f"OpenDive: {'shows what it would do' if dry_run else 'acts'}; "
+    say(f"DeepDive: {'shows what it would do' if dry_run else 'acts'}; "
         f"reasoning: {handoff.name() if handoff.on else 'off'}" + (f"; log: {trace.path}" if trace.path else ""))
     if ui is not None:
-        from opendive import __version__
+        from deepdive import __version__
         from ..ui import mac as UI
         from ..ui.engine import Engine
         from ..ui.prefs import Prefs

@@ -351,7 +351,7 @@ class MacReader:
                 if w.isVisible() and w.canBecomeMainWindow():
                     return True
         except Exception:
-            return True                                    # unknown: keep OpenDive (the old behaviour)
+            return True                                    # unknown: keep DeepDive (the old behaviour)
         return False
 
     def _top_window_pid(self) -> int | None:
@@ -401,7 +401,7 @@ class MacReader:
                 pass
         if pid and int(pid) == os.getpid() and not self._own_window_shown():
             # the Dock app came forward with no window of its own (another app was hidden or quit): the app whose window
-            # is frontmost on screen is the one the person sees. With Settings open, OpenDive itself is it.
+            # is frontmost on screen is the one the person sees. With Settings open, DeepDive itself is it.
             other = self._top_window_pid()
             if other:
                 pid, via = other, "windows"

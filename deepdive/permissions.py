@@ -1,9 +1,9 @@
-"""The macOS permissions OpenDive.app asks for on its first start, and how to check and ask for each.
+"""The macOS permissions DeepDive.app asks for on its first start, and how to check and ask for each.
 
-Accessibility (to click and type) and Screen Recording (to see the screen) are always needed; the microphone only when OpenDive listens (not with --no-voice or --voice-file).
-opendive/permissions_window.py shows the ones that are missing and goes on by itself once they are on.
-Automation is not asked for here: macOS asks the first time OpenDive drives an app.
-Screen Recording takes effect when OpenDive starts again: macOS offers "Quit & Reopen" right after the switch.
+Accessibility (to click and type) and Screen Recording (to see the screen) are always needed; the microphone only when DeepDive listens (not with --no-voice or --voice-file).
+deepdive/permissions_window.py shows the ones that are missing and goes on by itself once they are on.
+Automation is not asked for here: macOS asks the first time DeepDive drives an app.
+Screen Recording takes effect when DeepDive starts again: macOS offers "Quit & Reopen" right after the switch.
 
 The checks never show a macOS prompt; `request` does (or opens System Settings at the right pane).
 """
@@ -43,13 +43,13 @@ def uses_voice(args: list[str]) -> bool:
 
 
 def needed(args: list[str]) -> list[Permission]:
-    # Screen Recording last: turning it on makes macOS quit and reopen OpenDive, so that happens at the end
+    # Screen Recording last: turning it on makes macOS quit and reopen DeepDive, so that happens at the end
     return [ACCESSIBILITY] + ([MICROPHONE] if uses_voice(args) else []) + [SCREEN]
 
 
 def title(missing: int) -> str:
-    return {0: "You're all set", 1: "OpenDive needs one permission", 2: "OpenDive needs two permissions"}.get(
-        missing, "OpenDive needs three permissions")
+    return {0: "You're all set", 1: "DeepDive needs one permission", 2: "DeepDive needs two permissions"}.get(
+        missing, "DeepDive needs three permissions")
 
 
 # ------------------------------------------------------------------ macOS
@@ -69,7 +69,7 @@ def status(p: Permission) -> str:
             s = AV.AVCaptureDevice.authorizationStatusForMediaType_(AV.AVMediaTypeAudio)
             return {AV.AVAuthorizationStatusAuthorized: GRANTED,
                     AV.AVAuthorizationStatusNotDetermined: ASK}.get(s, DENIED)
-    except Exception:  # noqa: BLE001  (no PyObjC framework: let OpenDive find out at start, as before)
+    except Exception:  # noqa: BLE001  (no PyObjC framework: let DeepDive find out at start, as before)
         return GRANTED
     return GRANTED
 
@@ -79,7 +79,7 @@ _prompted: set[str] = set()
 
 def request(p: Permission, done=lambda granted: None) -> None:
     """Ask for `p` the way macOS allows it now.
-    Accessibility: the first time, macOS's own dialog (it also puts OpenDive in the list, so only the
+    Accessibility: the first time, macOS's own dialog (it also puts DeepDive in the list, so only the
     switch is left to turn on); after that System Settings at the Accessibility pane.
     Microphone: macOS's prompt while it has not asked yet, else System Settings at the Microphone pane.
     Screen Recording: macOS's dialog the first time, then System Settings at the Screen Recording pane."""
@@ -99,7 +99,7 @@ def request(p: Permission, done=lambda granted: None) -> None:
         _prompted.add(p.key)
         try:
             import Quartz  # noqa: PLC0415
-            Quartz.CGRequestScreenCaptureAccess()       # macOS's own dialog the first time (it lists OpenDive)
+            Quartz.CGRequestScreenCaptureAccess()       # macOS's own dialog the first time (it lists DeepDive)
             return
         except Exception:  # noqa: BLE001
             pass

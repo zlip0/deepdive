@@ -1,4 +1,4 @@
-# Build OpenDive.app on GitHub's Apple Silicon runners (packaging/macos/README.md, "Releasing from CI").
+# Build DeepDive.app on GitHub's Apple Silicon runners (packaging/macos/README.md, "Releasing from CI").
 # Without the signing secrets it builds an ad-hoc signed app (a check that the build works). With them it
 # signs with Developer ID, notarizes, checks the app from the DMG itself, and puts the DMG
 # on a DRAFT release: v<version> for a v* tag, v<version>-build<run> when started by hand. Nothing is
@@ -65,18 +65,18 @@ jobs:
       - name: The app from the DMG starts
         if: env.HAS_SIGNING == 'true'
         run: |
-          DMG="$(ls dist/OpenDive-*.dmg)"
+          DMG="$(ls dist/DeepDive-*.dmg)"
           MNT="$RUNNER_TEMP/dmg"
           hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
-          ditto "$MNT/OpenDive.app" "$RUNNER_TEMP/OpenDive.app"
+          ditto "$MNT/DeepDive.app" "$RUNNER_TEMP/DeepDive.app"
           hdiutil detach "$MNT"
-          spctl --assess --type execute --verbose "$RUNNER_TEMP/OpenDive.app"
-          "$RUNNER_TEMP/OpenDive.app/Contents/MacOS/OpenDive" --help > /dev/null
+          spctl --assess --type execute --verbose "$RUNNER_TEMP/DeepDive.app"
+          "$RUNNER_TEMP/DeepDive.app/Contents/MacOS/DeepDive" --help > /dev/null
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenDive-dmg
-          path: dist/OpenDive-*.dmg*
+          name: DeepDive-dmg
+          path: dist/DeepDive-*.dmg*
           retention-days: 14
 
       - name: Draft release
@@ -84,10 +84,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' opendive/__init__.py)"   # the comment after it is not part of it
+          VERSION="$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' deepdive/__init__.py)"   # the comment after it is not part of it
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then TAG="$GITHUB_REF_NAME"; PRE=""
           else TAG="v$VERSION-build$GITHUB_RUN_NUMBER"; PRE="--prerelease"; fi
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft $PRE --target "$GITHUB_SHA" \
-            --title "OpenDive $TAG" --notes "Built from $GITHUB_SHA by run $GITHUB_RUN_ID (notarized)."
-          gh release upload "$TAG" dist/OpenDive-*.dmg dist/OpenDive-*.dmg.sha256 --clobber
+            --title "DeepDive $TAG" --notes "Built from $GITHUB_SHA by run $GITHUB_RUN_ID (notarized)."
+          gh release upload "$TAG" dist/DeepDive-*.dmg dist/DeepDive-*.dmg.sha256 --clobber
           echo "Draft release $TAG: $(gh release view "$TAG" --json url -q .url)" >> "$GITHUB_STEP_SUMMARY"
