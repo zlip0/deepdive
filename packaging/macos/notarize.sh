@@ -2,7 +2,7 @@
 # Send OpenDive.app or its DMG to Apple's notary service, wait for the verdict, and staple the ticket to it.
 #
 #   packaging/macos/notarize.sh dist/OpenDive.app
-#   packaging/macos/notarize.sh dist/OpenDive-0.1.0.dmg
+#   packaging/macos/notarize.sh dist/OpenDive-0.2.0.dmg
 #
 # Credentials, one of:
 #   - a keychain profile (default name "OpenDive", OPENDIVE_NOTARY_PROFILE), made once on this Mac:
