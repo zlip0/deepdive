@@ -2,6 +2,7 @@
 
     word    a word, in order, each once
     revise  voice, right before `end`: the utterance as it was finally read
+    pause   voice, a short pause before that: all that was said in this breath so far, as it is read now. It may go on
     end     a pause. BROKEN: the speech model failed during it, its words are not a command
     stop    drop everything at once, and forget what was asked and done so far (KEEP: do not forget it)
     answer  a click on a question's own button: "yes" | "no"
@@ -15,6 +16,7 @@ from typing import Iterable, Iterator, Protocol
 
 WORD, END, STOP, TYPED = "word", "end", "stop", "typed"
 KEEP = "keep"         # the text of a `stop`: what was asked and done so far stays known
+PAUSE = "pause"       # voice: the person may have finished (text: the words of this breath so far)
 BROKEN = "broken"     # the text of an `end`: the speech model failed during this utterance, its words are not a command
 ANSWER = "answer"     # a click on the question's own button: "yes" | "no" (text)
 REVISE = "revise"     # voice, right before `end`: the command's words as the recogniser finally read them (text)
@@ -22,7 +24,7 @@ REVISE = "revise"     # voice, right before `end`: the command's words as the re
 
 @dataclass
 class WordEvent:
-    kind: str                     # word | end | stop | revise | answer | typed
+    kind: str                     # word | pause | end | stop | revise | answer | typed
     text: str = ""
     t: float = field(default_factory=time.monotonic)
 

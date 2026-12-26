@@ -356,6 +356,38 @@ LEFT = (-1280, 100, 1280, 800)
 SCREENS = [PRIMARY, ABOVE, LEFT]
 
 
+def test_the_orb_is_never_behind_the_camera_island():
+    screen = (0, 0, 1512, 982)
+    assert M.room_below(screen, (0, 0, 1512, 949), 32) == (0, 0, 1512, 949)          # the menu bar is there
+    assert M.room_below(screen, (0, 0, 1512, 982), 32) == (0, 0, 1512, 950)          # it is hidden
+    assert M.room_below(screen, (0, 80, 1512, 902), 32) == (0, 80, 1512, 870)        # and the Dock is there
+    assert M.room_below(ABOVE, ABOVE, 0) == ABOVE                                    # a display without one
+
+
+def test_the_orb_finds_its_place_each_time_it_appears():
+    sh, eng, out = _shell()
+    sh.opaque = True
+    screens, put = sh.AppKit.NSScreen, []
+    sh.panel.setFrame_display_ = lambda f, d: put.append(f)
+    s = FakeScreen((0, 0, 1512, 982))
+    s.visibleFrame, s.safeAreaInsets = s.frame, lambda: type("I", (), {"top": 32.0})()
+    screens.mainScreen = staticmethod(lambda: s)
+    try:
+        sh.show_panel(True)
+        top = lambda: put[-1].origin.y + put[-1].size.height - M.PAD      # noqa: E731 - of what the page draws
+        assert top() == 982 - 32 - 8 and put[-1].origin.x + put[-1].size.width / 2 == 756
+        sh.fit({"visible": True, "width": 64, "height": 64, "surfaces": []})
+        assert top() == 942 and put[-1].size.height == 100
+        s.f = (0, 0, 1920, 1080)
+        sh.screens_changed()                                               # another display while it is shown
+        assert top() == 1080 - 32 - 8 and put[-1].origin.x + put[-1].size.width / 2 == 960
+        screens.mainScreen = staticmethod(lambda: None)
+        sh.screens_changed()                                               # none at all: it stays
+        assert top() == 1040
+    finally:
+        screens.mainScreen = staticmethod(lambda: None)
+
+
 def test_appkit_and_accessibility_coordinates():
     assert M.appkit_to_ax(PRIMARY, 900) == (0, 0, 1440, 900)
     assert M.appkit_to_ax(ABOVE, 900) == (0, -1080, 1920, 1080)
@@ -516,6 +548,14 @@ class FakeAppKit:
         @staticmethod
         def screens():
             return FakeAppKit.screens_
+
+        @staticmethod
+        def mainScreen():
+            return None
+
+    @staticmethod
+    def NSMakeRect(x, y, w, h):
+        return _Rect(x, y, w, h)
 
 
 class FakeView:

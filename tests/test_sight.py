@@ -19,7 +19,7 @@ from fastcu.live import picture as PIC
 from fastcu.live import session as SE
 from fastcu.live import sight as S
 from fastcu.live import texts as T
-from fastcu.live.speech import BROKEN, END, REVISE, STOP, TYPED, WORD, WordEvent
+from fastcu.live.speech import BROKEN, END, PAUSE, REVISE, STOP, TYPED, WORD, WordEvent
 from fastcu.mac import ax
 from fastcu.mac import menus as M
 from fastcu.ui.engine import Engine, Translator
@@ -39,6 +39,9 @@ class Display:
     def take(self, pid=None):
         self.taken += 1
         return SHOT
+
+    def place(self, pid=None):
+        return PIC.Picture(b"", (0, 0), SCREEN)
 
     def sample(self, pid=None):
         return self.now() if self.now else None
@@ -1129,6 +1132,19 @@ def test_a_typed_word_is_a_change_and_a_caret_or_the_clock_is_none():
         assert d.settle(empty) is changed and least <= now[0] < 1.0
         if after[-1] is page:                      # a small change does not end the wait for the page behind it
             assert now[0] < 0.5
+    for after, changed, most in (([word], True, 0.2), ([empty, word], True, 0.3), ([caret], False, 1.0)):           # nothing more can come of it
+        now[0], shown[:] = 0.0, after
+        assert d.settle(empty, small=True) is changed and now[0] < most
+
+
+def test_only_what_changes_a_text_or_a_tick_can_be_a_small_change(mac):
+    p, area, line = Run(mac).s.pilot, ("AXTextArea", "", HERE), ("AXTextField", "", HERE)
+    assert p._stays({"do": "type", "text": "a"}, area) and p._stays({"do": "press", "keys": "cmd-a"}, line) and p._stays({"do": "press", "keys": "opt-left"}, area)
+    assert p._stays({"do": "click", "control": {"role": "AXCheckBox"}}, None)
+    for step, held in (({"do": "type", "text": "a"}, line), ({"do": "type", "text": "a"}, None), ({"do": "press", "keys": "return"}, area),
+                       ({"do": "press", "keys": "left"}, None), ({"do": "click", "control": {"role": "AXButton"}}, area), ({"do": "click"}, area),
+                       ({"do": "open_app", "name": "Notes"}, area), ({"do": "press", "keys": "cmd-n"}, area)):
+        assert not p._stays(step, held)
 
 
 # ---------------------------------------------------------------- the whole app
@@ -1188,6 +1204,152 @@ def test_half_a_sentence_waits_and_is_asked_about_when_no_more_comes(mac, monkey
         r.events.get(timeout=2)
         r.s.on_event(SE._HoldOver(r.s.hold_token))
         assert len(r.thought) == 2 and r.said() == [] and r.s.story == [{"overheard": "the next generation"}] and r.s.words == []
+
+
+# ---------------------------------------------------------------- asked at a short pause, before it is certain that this was all
+
+DOWN = {"heard": "for_you", "steps": [{"do": "press", "keys": "down"}], "finished": True}
+
+
+def pause(r, words, draft=None):
+    """These words, then a short pause; back when the guess has its answer."""
+    r.say(words, end=False)
+    r.s.on_event(WordEvent(PAUSE, draft or words))
+    if r.s.guess is not None:
+        assert r.s.guess.seen.wait(5)
+    return r
+
+
+def guesses(r):
+    return [(g["fits"], g["used"]) for g in r.log if g["event"] == "guess"]
+
+
+def logged(r):
+    r.log, log = [], r.s.trace.log
+    r.s.trace.log = lambda event, **data: (r.log.append({"event": event, **data}), log(event, **data))[1]
+    return r
+
+
+def test_the_answer_to_a_guess_is_used_when_that_was_all(mac):
+    r = pause(logged(on_button(mac, DOWN)), "press the down arrow")
+    r.s.on_event(WordEvent(PAUSE, "press the down arrow"))                  # told again: not asked again
+    assert r.s.guess.done.wait(5) and len(r.thought) == 1 and r.keys == [] and r.ends() == [] and r.said() == []
+    r.s.on_event(WordEvent(END))
+    assert len(r.thought) == 1 and r.keys == [macos.parse_combo("down")] and guesses(r) == [(True, True)] and r.s.guess is None
+    assert told(r)["asked"] == "press the down arrow" and r.display.taken == 1
+
+
+def test_a_guess_about_other_words_is_never_acted_on(mac):
+    wrong = {"heard": "for_you", "steps": [{"do": "press", "keys": "up"}], "finished": True}
+    r = pause(logged(on_button(mac, wrong, DOWN)), "press the up")
+    assert r.s.guess.done.wait(5)
+    r.say("no the down arrow")
+    assert [json.loads(u)["asked"] for _, _, u, _ in r.thought] == ["press the up", "press the up no the down arrow"]
+    assert r.keys == [macos.parse_combo("down")] and guesses(r) == [(False, False)]
+
+
+def test_words_that_were_read_otherwise_make_it_ask_again(mac):
+    r = logged(on_button(mac, {"heard": "not_for_you"}, DOWN))
+    pause(r, "press the town", "press the town arrow")
+    assert r.s.guess.done.wait(5)
+    r.s.on_event(WordEvent(REVISE, "press the down arrow"))
+    r.s.on_event(WordEvent(END))
+    assert told(r)["asked"] == "press the down arrow" and told(r)["also_heard"] == ["press the town"] and r.keys == [macos.parse_combo("down")]
+
+
+def test_the_draft_read_as_the_final_words_will_be_is_the_same_question(mac):
+    r = logged(on_button(mac, DOWN))
+    pause(r, "press the town arrow", "press the down arrow")
+    r.s.on_event(WordEvent(REVISE, "press the down arrow"))
+    r.s.on_event(WordEvent(END))
+    assert len(r.thought) == 1 and told(r)["also_heard"] == ["press the town arrow"] and guesses(r) == [(True, True)]
+    r = pause(logged(on_button(mac, DOWN)), "press the down arrow")         # only the first reading turned out otherwise
+    r.s.also.append("press the town")
+    r.s.on_event(WordEvent(END))
+    assert len(r.thought) == 1 and guesses(r) == [(True, True)]
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_guess_does_not_count_when_another_app_is_in_front_or_it_is_old(mac, monkeypatch, late):
+    r = pause(logged(on_button(mac, {"heard": "for_you", "steps": [{"do": "press", "keys": "up"}], "finished": True}, DOWN)), "press the down arrow")
+    assert r.s.guess.done.wait(5)
+    if late:
+        r.s.guess.view.at -= S.GUESS_S + 1
+    else:
+        mac.add_app("Notes", "com.apple.Notes", 700, front=True)
+    r.s.on_event(WordEvent(END))
+    assert len(r.thought) == 2 and r.keys == [macos.parse_combo("down")] and guesses(r) == [(True, False)]
+
+
+def test_a_stop_drops_a_guess(mac):
+    asked, go = threading.Event(), threading.Event()
+    r = pause(on_button(mac, lambda: (asked.set(), go.wait(10), DOWN)[2], DOWN), "press the down arrow")
+    assert asked.wait(5)
+    g = r.s.guess
+    r.s.on_event(WordEvent(STOP))
+    assert g.off and r.s.guess is None
+    go.set()
+    assert g.done.wait(5) and r.keys == [] and r.s.story == [] and r.ends() == []
+    r.say("press the down arrow")
+    assert len(r.thought) == 2 and r.keys == [macos.parse_combo("down")]
+
+
+def test_a_stop_while_the_guess_looks_sends_nothing(mac):
+    r = Run(mac, [DOWN], engine=True)
+    take = r.display.take
+    r.display.take = lambda pid=None: (r.engine.gate.close("stop listening"), take(pid))[1]
+    pause(r, "press the down arrow")
+    assert r.s.guess.done.wait(5) and r.thought == []
+
+
+def test_a_guess_still_on_its_way_can_be_stopped(mac):
+    asked, go = threading.Event(), threading.Event()
+    r = Run(mac, [lambda: (asked.set(), go.wait(10), DOWN)[2]], engine=True)
+    r.engine.inbox = r.s.events = r.events
+    pause(r, "press the down arrow")
+    done = threading.Thread(target=lambda: r.s.on_event(WordEvent(END)))
+    done.start()
+    assert asked.wait(5)
+    r.engine.stop("stop listening")
+    done.join(5)
+    assert not done.is_alive()
+    go.set()
+    time.sleep(0.1)
+    assert len(r.thought) == 1 and mac.events == [] and r.said() == []
+
+
+def test_what_went_wrong_with_a_guess_is_said_when_the_person_has_finished(mac):
+    r = pause(on_button(mac, ModelError("DeepSeek did not answer in time")), "press the down arrow")
+    assert r.s.guess.done.wait(5) and r.said() == []
+    r.s.on_event(WordEvent(END))
+    assert len(r.thought) == 1 and "did not answer in time" in " ".join(r.said()[0]) and r.keys == []
+
+
+def test_an_answer_to_a_guess_counts_once():
+    g = S.Guess("a")
+    g.text = "early"
+    g.done.set()
+    ask = g.answers(lambda *q: "asked")
+    assert ask("i", "u", b"p") == "early" and ask("i", "u", b"p") == "asked"
+
+
+def test_nothing_is_sent_ahead_when_each_request_is_asked_about_or_there_is_no_key(mac):
+    for r in (Run(mac, [], handoff__ask_first=True), Run(mac, [], key=False)):
+        pause(r, "press the down arrow")
+        assert r.s.guess is None and r.thought == [] and r.display.taken == 0 and r.said() == []
+
+
+def test_a_second_guess_uses_the_picture_of_the_first(mac):
+    r = pause(logged(on_button(mac, {"heard": "unfinished"}, DOWN)), "press the")
+    assert r.s.guess.done.wait(5)
+    pause(r, "down arrow", "press the down arrow")
+    r.s.on_event(WordEvent(END))
+    assert r.display.taken == 1 and len(r.thought) == 2 and r.keys == [macos.parse_combo("down")]
+
+
+def test_a_click_takes_no_picture_of_its_own(mac):
+    r = Run(mac, [{"steps": [{"do": "click", "what": "the page"}], "finished": True}]).say("click the page")
+    assert len(mac.events) and r.display.taken == len(r.thought)
 
 
 @pytest.mark.parametrize("fails", [False, True])

@@ -47,6 +47,7 @@ SEND_STEPS = 2              # 160 ms per message (the docs: 0.1 to 1 s)
 LEAD_S = 2.0                # silence at the start of a connection
 CONNECT_S = 3.0             # from the utterance's start: no connection by then (and it is over): it failed
 FINAL_S = 1.5               # from the commit to the final text
+EARLY_GAP_S = 1.0           # the final words of what was said so far are asked for early at most this often
 IDLE_S = 12.0               # a quiet connection is closed by us before the server does (15 s)
 
 ERRORS = {
@@ -195,7 +196,7 @@ class Connection:
         self.error: ScribeError | None = None
         self.parts: list[str] = []
         self.partial = ""
-        self.awaiting = self.final = False
+        self.awaiting, self.final = 0, False
         self._wake_r, self._wake_w = socket.socketpair()
         self._wake_w.setblocking(False)
         self.thread = threading.Thread(target=self._run, name="fastcu-scribe", daemon=True)
@@ -208,14 +209,18 @@ class Connection:
 
     def begin(self) -> None:
         with self.cv:
-            self.parts, self.partial, self.awaiting, self.final = [], "", False, False
+            self.parts, self.partial, self.awaiting, self.final = [], "", 0, False      # awaiting: commits without an answer yet
 
     def send(self, audio: np.ndarray, commit: bool = False) -> None:
         msg = chunk_message(audio, commit)
         with self.cv:
-            self.awaiting = self.awaiting or commit
+            if commit:
+                self.awaiting, self.final = self.awaiting + 1, False
             self.out.append(msg)
         self._wake()
+
+    def _answered(self) -> None:
+        self.final, self.awaiting = self.awaiting == 1, max(0, self.awaiting - 1)
 
     def words(self) -> list[tuple[str, float]]:
         with self.cv:
@@ -320,9 +325,10 @@ class Connection:
                 if text.strip():
                     self.parts.append(text)
                 self.partial = ""
-                self.final = self.awaiting
+                self._answered()
             elif kind == NOTHING_SAID and self.awaiting:
-                self.partial, self.final, self.closing = "", True, True
+                self.partial, self.closing = "", True
+                self._answered()
             elif kind in ERRORS or kind == NOTHING_SAID:
                 raise ScribeError(ERRORS.get(kind, "ElevenLabs heard no speech"), kind)
             self.cv.notify_all()
@@ -353,6 +359,9 @@ class ScribeRecognizer:
         self.failed = False                            # this utterance was not heard: what came of it is no command
         self.audio: list[np.ndarray] = []
         self.sent = 0                                  # blocks sent to Scribe
+        self.quick = True                              # may the final words be asked for early? Not after that went wrong once
+        self.early = False                             # they were, in this utterance
+        self.committed = 0.0                           # when they were asked for last
         self.begun = False
         self.started = 0.0
         self.last: list[tuple[str, float]] = []
@@ -380,7 +389,7 @@ class ScribeRecognizer:
     # -- Recognizer
     def start(self) -> None:
         self.audio, self.sent, self.last = [], 0, []
-        self.failed, self.begun, self.started = False, False, self.clock()
+        self.failed, self.begun, self.early, self.started = False, False, False, self.clock()
 
     def feed(self, chunk: np.ndarray) -> list:
         block = np.asarray(chunk, np.float32).reshape(-1).copy()
@@ -390,6 +399,8 @@ class ScribeRecognizer:
             if not self.may_send():
                 return []
             why = self._to_scribe()
+            if why is not None and self._again():
+                why = self._to_scribe()
             c = self.conn
             if why is None and c is not None:
                 self.last = c.words()
@@ -397,7 +408,28 @@ class ScribeRecognizer:
             self._fail(why or ScribeError("the connection was closed"))
         return []
 
-    def finish(self) -> list[tuple[str, float]]:
+    def pause(self) -> bool:
+        """The person may have finished: ask for the final words of what was said so far now. More can still be said after it.
+        True when `finish(asked=True)` has nothing left to ask for if nothing more is said."""
+        c = self.conn
+        if self.failed or not self.quick or not self.begun or c is None or not c.ready or not c.usable or not self.last or \
+                c.awaiting or self.clock() - self.committed < EARLY_GAP_S or not self.may_send():
+            return False
+        self.early, self.committed = True, self.clock()
+        return self._to_scribe(commit=True) is None
+
+    def _again(self) -> bool:
+        """Asking early went wrong: all of the utterance goes to a new connection, and that is never done again."""
+        if not self.early:
+            return False
+        self.log("voice: Scribe did not take a pause in the middle; what was said is sent once more, as a whole")
+        self._drop()
+        self.quick = self.early = self.begun = False
+        self.sent, self.started = 0, self.clock()
+        return True
+
+    def finish(self, asked: bool = False) -> list[tuple[str, float]]:
+        """asked: `pause` asked for these words already, and nothing was said since."""
         if not self.audio:
             return []
         try:
@@ -405,9 +437,10 @@ class ScribeRecognizer:
                 self._drop()
                 return []
             if not self.failed:
-                why = self._to_scribe(commit=True)
+                why = self._final(asked and self.early)
+                if why not in (None, "stopped") and self._again():
+                    why = self._final(False)
                 c = self.conn
-                why = why or (self._wait_final(c) if c is not None else ScribeError("the connection was closed"))
                 if why is None:
                     self.calls += 1
                     self.last_error = ""
@@ -421,6 +454,18 @@ class ScribeRecognizer:
             self.audio = []
 
     # -- Scribe
+    def _final(self, asked: bool):
+        """The final words are there: None. Else why not."""
+        c = self.conn
+        if asked and c is not None and not c.partial:         # (a partial since then: it heard something the level detector did not)
+            why = self._wait_final(c)
+            if why is None and not c.parts:                    # there were words: one more look at all of it
+                return ScribeError("ElevenLabs heard no speech")
+            if why is not None or not c.partial:
+                return why
+        why = self._to_scribe(commit=True)
+        return why or (self._wait_final(self.conn) if self.conn is not None else ScribeError("the connection was closed"))
+
     def _to_scribe(self, commit: bool = False):
         """Send what was not sent yet. None, or why Scribe can't hear this utterance (a ScribeError)."""
         if not self.begun:

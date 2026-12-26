@@ -38,6 +38,7 @@ LOOSE = 60.0              # a name of one word, written in another way, counts o
 JOINS = ("in", "on", "of", "at", "to", "from", "for", "with", "below", "above", "under", "beside", "next", "near", "after", "before", "showing")
 KINDS = {"button", "icon", "link", "tab", "field", "box", "checkbox", "menu", "row", "item", "option", "image", "dropdown", "file", "folder"}
 STUCK, CIRCLES = 4, 3     # steps in a row that did nothing; the same step to the same screen: the 3rd time it is not done
+GUESS_S, VIEW_S = 3.0, 1.0   # an answer to a guess counts when it looked at the screen at most this long ago; its picture alone
 AGAIN_S = 0.03            # before an app is asked once more what lies at a place
 NEAR = 24.0               # two clicks this close (points) are on the same thing
 SPOT = 15.0               # two places this close are the same one
@@ -197,6 +198,41 @@ class Menus:
     pid: int | None = None
     commands: list = field(default_factory=list)
     read: float = 0.0
+
+
+@dataclass
+class View:
+    """What there was to see and to use at one moment."""
+    front: dict
+    shot: object
+    controls: list
+    menus: Menus
+    at: float
+
+
+class Guess:
+    """The question about a command, asked at a short pause, before it is certain that the person has finished. Its answer counts
+    only when the command, when it is over, is just that (how it was first misread may be known better by then)."""
+
+    def __init__(self, said: str):
+        self.said, self.began, self.taken = said, time.monotonic(), False
+        self.view: View | None = None
+        self.text, self.error = "", None           # the answer, or why there is none
+        self.off = False                           # nobody wants to know any more: what was not sent yet is not sent
+        self.seen, self.done = threading.Event(), threading.Event()     # the screen was looked at; the answer is there
+
+    def answers(self, complete):
+        """complete(), but the first answer is the one that is on its way."""
+        def ask(*question) -> str:
+            first, self.taken = not self.taken, True
+            if first:
+                self.done.wait()
+                if self.error is not None:
+                    raise self.error
+                if self.text or self.off:          # (off: stopped before it was sent)
+                    return self.text
+            return complete(*question)
+        return ask
 
 
 @dataclass
@@ -362,10 +398,11 @@ class Pilot:
         """One command: DONE | UNFINISHED | IGNORED | FAILED | STOPPED. whole: it was unfinished, and no more words came.
         Whoever types talks to OpenDive, and has finished."""
         try:
-            shot = self._look(session)
+            early, shot = self._ahead(said, session, whole)
+            shot = shot or self._look(session)
             session.texts.request += 1
             self.asked, self.caret, self.back = said, False, False
-            return self._reason(said, session, shot, hear=not session.wrote, whole=whole)
+            return self._reason(said, session, shot, hear=not session.wrote, whole=whole, early=early)
         except Trouble as e:
             if session.stopped:
                 return STOPPED
@@ -376,26 +413,97 @@ class Pilot:
         """The screen now, and at the same time the commands of the app in front, unless only a place is looked for."""
         if self.display is None or not self.display.allowed():
             raise Trouble("The screen", "Turn on Screen Recording for OpenDive in System Settings > Privacy & Security.")
-        session.front = session.hands.ops.front() or {}
-        if commands:
-            self.controls = []
-            read = threading.Thread(target=self._read_controls, args=(session, self.controls), name="fastcu-controls", daemon=True)
-            reading = threading.Thread(target=self._read_commands, args=(session,), name="fastcu-menus", daemon=True)
-            read.start()
-            reading.start()
-        shot = self.display.take(session.front.get("pid"))
-        if commands:
-            reading.join(M.FRESH_S + M.READ_S)
-            read.join(M.READ_S)
-        if shot is None:
+        if not commands:
+            session.front = session.hands.ops.front() or {}
+            return self.display.place(session.front.get("pid"))
+        return self._use(self._see(session.hands.ops, self.menus), session)
+
+    def _see(self, ops, was: Menus) -> View:
+        """was: the commands as they were last read. Nothing is kept here: a guess looks from a thread of its own."""
+        front = ops.front() or {}
+        pid = front.get("pid")
+        view = View(front, None, [], Menus(pid), time.monotonic())
+
+        def commands():
+            view.menus = self._menus(ops, pid, was)
+        read = threading.Thread(target=self._read_controls, args=(ops, pid, view.controls), name="fastcu-controls", daemon=True)
+        reading = threading.Thread(target=commands, name="fastcu-menus", daemon=True)
+        read.start()
+        reading.start()
+        view.shot = self.display.take(pid)
+        reading.join(M.FRESH_S + M.READ_S)
+        read.join(M.READ_S)
+        if view.shot is None:
             raise Trouble("The screen", "No picture of it could be made.")
-        return shot
+        return view
+
+    def _use(self, view: View, session):
+        session.front, self.controls, self.menus = view.front, view.controls, view.menus
+        return view.shot
+
+    # -- before the person has finished for certain
+    def guess(self, said: str, also: list, session) -> None:
+        """Look and ask now, at a short pause, in case this is all of the command. Nothing is done with the answer until `run`."""
+        old = session.guess
+        if old is not None and old.said == said:
+            return
+        if self.display is None or not self.display.allowed() or (getattr(session.handoff, "values", None) or {}).get("handoff.ask_first"):
+            return
+        try:
+            _, complete = self.reasoner()
+        except Trouble:                            # said when the command is over
+            return
+        if old is not None:
+            old.off = True
+        g = session.guess = Guess(said)
+        ops, was, story = session.hands.ops, self.menus, list(session.story)
+
+        def run():
+            try:
+                before = old.view if old is not None and old.seen.wait(M.FRESH_S + M.READ_S) else None
+                if before is not None and time.monotonic() - before.at <= VIEW_S:
+                    g.view = before
+                else:
+                    g.view = self._see(ops, before.menus if before is not None else was)
+                v = g.view
+                question = (think(True), self._question(said, v.shot, v.menus, v.controls, story, also=also), v.shot.jpeg)
+                g.seen.set()
+                g.off = g.off or session.stopped
+                if not g.off:
+                    g.text = complete(*question)
+            except ModelError as e:
+                g.error = e
+            except Exception:                      # noqa: BLE001 - it is asked again when the command is over, and what is wrong is said then
+                pass
+            finally:
+                g.seen.set()
+                g.done.set()
+        threading.Thread(target=run, name="fastcu-guess", daemon=True).start()
+
+    def _ahead(self, said: str, session, whole: bool) -> tuple:
+        """(the guess, when it was about just this command, what it saw); None for what does not hold any more."""
+        g, session.guess = session.guess, None
+        if g is None:
+            return None, None
+        while not g.seen.wait(0.05):
+            if session.stopped:
+                break
+        fits = not whole and not session.wrote and g.said == said
+        g.off, v, now = g.off or not fits, g.view, time.monotonic()
+        there = v is not None and now - v.at <= (GUESS_S if fits else VIEW_S) and \
+            (session.hands.ops.front() or {}).get("pid") == v.front.get("pid")
+        session.log("guess", fits=fits, used=fits and there, ahead=round(now - g.began, 3), seen=round(now - v.at, 3) if v else None)
+        if not there:
+            g.off = True
+            self.menus = v.menus if v is not None else self.menus             # (when they were read counts for the next time)
+            return None, None
+        return g if fits else None, self._use(v, session)
 
     # -- the buttons and fields in the window in front
     @staticmethod
-    def _read_controls(session, into: list) -> None:
+    def _read_controls(ops, pid, into: list) -> None:
         try:
-            into += session.hands.ops.controls(session.front.get("pid"), EVERYWHERE)
+            into += ops.controls(pid, EVERYWHERE)
         except Exception:                          # noqa: BLE001 - an app that tells nothing: the picture has to do
             pass
 
@@ -434,14 +542,16 @@ class Pilot:
 
     # -- the commands in the menus of the app in front
     def _read_commands(self, session) -> None:
-        pid, was = session.front.get("pid"), self.menus
-        self.menus = Menus(pid)
+        self.menus = self._menus(session.hands.ops, session.front.get("pid"), self.menus)
+
+    @staticmethod
+    def _menus(ops, pid, was: Menus) -> Menus:
         if was.pid == pid and (left := was.read + M.FRESH_S - time.monotonic()) > 0:
             time.sleep(left)                       # sooner, the app would tell the names of before
         try:
-            self.menus = Menus(pid, session.hands.ops.commands(pid), time.monotonic())
+            return Menus(pid, ops.commands(pid), time.monotonic())
         except Exception:                          # noqa: BLE001 - an app that tells nothing: the picture has to do
-            pass
+            return Menus(pid)
 
     def _command(self, step: dict, session) -> M.Command:
         """The command this step means, in the app that is in front by now; CantDo when it has none of that name, or not now."""
@@ -492,8 +602,9 @@ class Pilot:
         return a
 
     # -- a request, from the first answer to the last step
-    def _reason(self, said: str, session, shot, hear: bool = False, whole: bool = False) -> str:
-        """hear: it also has to tell whether that was said to OpenDive, and all of it. whole: no more words are coming."""
+    def _reason(self, said: str, session, shot, hear: bool = False, whole: bool = False, early: Guess | None = None) -> str:
+        """hear: it also has to tell whether that was said to OpenDive, and all of it. whole: no more words are coming.
+        early: the first question was asked already."""
         name, complete = self.reasoner()
         limits = getattr(session.handoff, "values", None) or {}
         if limits.get("handoff.ask_first") and not session.dry_run and \
@@ -502,7 +613,7 @@ class Pilot:
         self.doubted = self.table = self.typing = self.pressed = self.lost = None
         mode, n, first = "show" if session.dry_run else "act", [0, 0], None          # steps taken, questions to the model
         if hear:
-            first = self._think(said, session, shot, name, complete, session.did, Thought(), hear=True, whole=whole)
+            first = self._think(said, session, shot, name, early.answers(complete) if early else complete, session.did, Thought(), hear=True, whole=whole)
             if session.stopped:
                 return STOPPED
             if first.heard == NOT_FOR_YOU:
@@ -713,8 +824,8 @@ class Pilot:
                     self.back = step.get("do") == "put_back" or self.back and step.get("do") in ("wait", "scroll", "hover")
                     if step.get("do") == "put_back":
                         there = ": its earlier text is there again" + ("" if r.note == "undone" else ", though its look may differ")
-                    if not (landed and more):
-                        changed = self.display.settle(before, pid, 0.25 if more else 0.8, 0.6 if more else 2.0, halted) or landed
+                    if not (landed and more):      # (landed: it worked, only what it may have opened is waited for)
+                        changed = self.display.settle(before, pid, 0.25 if more else 0.4 if landed else 0.8, 0.6 if more else 2.0, halted, self._stays(step, now)) or landed
                     after = self.display.sample(pid)
                     if step.get("do") == "scroll" and step.get("at") and not self.display.scrolled(before, after, step["at"]):
                         changed, came = False, STAYED
@@ -762,18 +873,26 @@ class Pilot:
             prior, shot = shot, self._look(session)
         return "stopped", ""
 
+    @staticmethod
+    def _in_sight(controls: list, shot) -> list:
+        return [c for c in list(controls) if inside(shot.frame, H.middle(c["frame"]))]
+
+    def _question(self, said: str, shot, menus: Menus, controls: list, story: list, also: list, done: list = (), last: Thought | None = None,
+                  since=(), typed: bool = False, whole: bool = False) -> str:
+        """All that the model is told besides the picture and the instructions."""
+        commands = M.listed(menus.commands)         # (what changes most comes last: a beginning that was sent before is reused)
+        listed = [[f"{c['name']} #{i + 1}".strip(), c["kind"], round(1000 * (x - shot.frame[0]) / shot.frame[2]), round(1000 * (y - shot.frame[1]) / shot.frame[3])]
+                  for i, c in enumerate(self._in_sight(controls, shot)) for x, y in (H.middle(c["frame"]),)]
+        return json.dumps({**({"earlier": story} if story else {}), **({"commands": commands} if commands else {}), **({"controls": listed} if listed else {}),
+                           "asked": said, **({"typed": True} if typed else {}), **({"also_heard": also} if also else {}),
+                           **({"said_since": list(since)} if since else {}), "done": list(done) or ["nothing yet"],
+                           "plan": last.plan if last else [], **({"that_was_all": True} if whole else {})}, ensure_ascii=False)
+
     def _think(self, said: str, session, shot, name, complete, done: list, last: Thought, since=(),
                prior=None, hear: bool = False, whole: bool = False) -> Thought:
         """prior: the picture before the last steps. hear, whole: as in _reason."""
-        commands = M.listed(self.menus.commands)    # (what changes most comes last: a beginning that was sent before is reused)
-        controls = [c for c in list(self.controls) if inside(shot.frame, H.middle(c["frame"]))]
-        listed = [[f"{c['name']} #{i + 1}".strip(), c["kind"], round(1000 * (x - shot.frame[0]) / shot.frame[2]), round(1000 * (y - shot.frame[1]) / shot.frame[3])]
-                  for i, c in enumerate(controls) for x, y in (H.middle(c["frame"]),)]
-        user = json.dumps({**({"earlier": session.story} if session.story else {}), **({"commands": commands} if commands else {}), **({"controls": listed} if listed else {}), "asked": said,
-                           **({"typed": True} if session.wrote else {}),
-                           **({"also_heard": session.also} if session.also else {}),
-                           **({"said_since": list(since)} if since else {}), "done": done or ["nothing yet"],
-                           "plan": last.plan, **({"that_was_all": True} if whole else {})}, ensure_ascii=False)
+        controls = self._in_sight(self.controls, shot)
+        user = self._question(said, shot, self.menus, self.controls, session.story, session.also, done, last, since, session.wrote, whole)
         self.turns += 1
         t = time.perf_counter()
         try:
@@ -891,6 +1010,15 @@ class Pilot:
     def _thing(session, at) -> dict | None:
         """What is at this point. Only looked at here, never sent."""
         return session.hands.ops.thing_at(session.front.get("pid"), *at)
+
+    def _stays(self, step: dict, held: tuple | None) -> bool:
+        """Can this step change no more than a little, right where it is? What it does is on the screen at once then: writing in a text, moving
+        or deleting in it, a tick. Not a line that something may be looked up for, nor what may open or load something."""
+        if step.get("do") == "click":
+            return (step.get("control") or {}).get("role") in ("AXCheckBox", "AXRadioButton")
+        if step.get("do") in ("type", "put_back"):
+            return bool(held) and held[0] == "AXTextArea"
+        return self._in_text(held) and held[0] != "AXComboBox" and (changes(step) or pressed(step).split("-")[-1] in ("left", "right", "home", "end"))
 
     @staticmethod
     def _in_text(field: tuple | None) -> bool:

@@ -2,6 +2,8 @@
 
     source -> WordEvents -> Session -> Pilot.run(command) -> DONE | UNFINISHED | IGNORED | FAILED | STOPPED
 
+At a shorter pause before that, the Pilot is told what was said so far, so that its answer may be there sooner (`guess`).
+
 The session keeps what belongs to talking: half a sentence waits for the rest, "stop" stops, a question waits for a clear
 yes, and what is said while a task runs is handed to that task (Heard). What to do about a command is the Pilot's
 (fastcu.live.sight).
@@ -16,7 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from .speech import ANSWER, BROKEN, END, KEEP, REVISE, STOP, TYPED, WORD, WordEvent
+from .speech import ANSWER, BROKEN, END, KEEP, PAUSE, REVISE, STOP, TYPED, WORD, WordEvent
 from .texts import Texts
 from .trace import Trace
 from .words import LEAD, filler, noise, plain
@@ -81,7 +83,7 @@ class Heard:
 
     def _take(self, ev, answer: bool) -> str:
         """The utterance this event ends, or ""."""
-        if isinstance(ev, _HoldOver) or ev.kind == ANSWER:     # of a pause or a question that is over
+        if isinstance(ev, _HoldOver) or ev.kind in (ANSWER, PAUSE):     # of a pause or a question that is over
             return ""
         if ev.kind == STOP:
             self.stopped = True
@@ -167,9 +169,12 @@ class Session:
         self.story: list[dict] = []              # {"asked", "done"} or {"overheard"}: all since listening began, in memory only
         self.texts = Texts()                     # what fields held before OpenDive changed them; in memory only
         self.hold_token = 0
+        self.guess = None                        # fastcu.live.sight.Guess: what the Pilot asked at a short pause
         self._reset()
 
     def _reset(self) -> None:
+        if self.guess is not None:               # nobody wants to know any more
+            self.guess.off, self.guess = True, None
         self.words: list[str] = []               # the command so far
         self.heard: list[str] = []               # the same, with a "stop" that is still being held
         self.also: list[str] = []                # how these words were first read, where that was different
@@ -238,6 +243,8 @@ class Session:
             self._hold_over(ev)
         elif ev.kind == WORD:
             self.word(ev.text)
+        elif ev.kind == PAUSE:
+            self.pause(ev.text)
         elif ev.kind == REVISE:
             self.revise(ev.text)
         elif ev.kind == STOP:
@@ -288,6 +295,19 @@ class Session:
             self.pilot.warm()
         self.words.append(w)
         self.log("word", word=w)
+
+    def pause(self, text: str) -> None:
+        """The person may have finished. The Pilot can ask now what it would ask then (text: this breath as it is read now); it
+        counts only when the command turns out to be just that."""
+        keep, new = min(self.carried, len(self.words)), text.split()
+        while not keep and new and filler(new[0]):
+            new = new[1:]
+        said = " ".join(self.words[:keep] + new)
+        if self.stop_held or not new or noise(said) or plain(new)[-1:] and plain(new)[-1] in self.stop_words:
+            return
+        told = self.words[keep:]
+        first = " ".join(told + new[len(told):])       # as `revise` will have it
+        self.pilot.guess(said, self.also + ([first] if plain(first) != plain(" ".join(new)) else []), self)
 
     def revise(self, text: str) -> None:
         """The words of this breath as they were finally read."""
@@ -397,6 +417,8 @@ class Session:
             kind = getattr(ev, "kind", None)
             if ev is _EOF:
                 self.eof = True
+            elif kind == PAUSE:
+                continue
             elif kind == ANSWER:
                 answer = ev.text == "yes"
             elif kind == STOP:

@@ -110,6 +110,10 @@ class Display:
         made = encode(got[0], self.side) if got is not None else None
         return None if made is None else Picture(made[0], made[1], got[1], round((time.perf_counter() - t) * 1000, 1))
 
+    def place(self, pid=None) -> Picture:
+        """Only which display it is and where: a Picture without a picture."""
+        return Picture(b"", (0, 0), self._bounds(pid, self._windows()))
+
     def sample(self, pid=None):
         """A coarse copy of the screen, to tell whether it changed."""
         got = self.grab(pid, sharp=False)
@@ -144,14 +148,15 @@ class Display:
         lines = self._points(a[t:u, l:r], b[t:u, l:r]).any(axis=1)
         return float(lines.mean()) > PANE_MOVED if lines.size else True
 
-    def settle(self, before, pid=None, start: float = 0.8, most: float = 2.0, stop=lambda: False) -> bool:
+    def settle(self, before, pid=None, start: float = 0.8, most: float = 2.0, stop=lambda: False, small: bool = False) -> bool:
         """Wait until the screen changed (at most `start` seconds) and then stands still (at most `most`). Did it change?
-        A small change also counts, but the whole of `start` is waited for: a page may still be on its way."""
+        A small change also counts, but the whole of `start` is waited for: a page may still be on its way.
+        small: such a change is all that is expected, so it ends the wait like any other."""
         t0, last, changed, now = self.clock(), None, False, None
         while not stop():
             self.sleep(0.08)
             now = self.sample(pid)
-            changed = changed or self.differ(before, now)
+            changed = changed or self.differ(before, now) or small and last is not None and self.touched(before, now) and not self.touched(last, now)
             if changed and last is not None and not self.differ(last, now):
                 return True
             last = now

@@ -132,7 +132,7 @@
     if (online) rows += row("Thinking", "Off is the fastest. More thinking makes every step take longer.",
       pick("handoff.thinking", [["off", "Off"], ["low", "Low"], ["high", "High"], ["max", "Max"]], v["handoff.thinking"], "Thinking"));
     return [online ? provider(p).model : "Looking, acting and replying", "Works out what to do from what's on your screen, and talks to you.", '<div class="group">' + rows + '</div>',
-      !online ? "" : "Each time you pause while OpenDive listens, and again at each step, this goes to " + provider(p).to +
+      !online ? "" : "Each time you pause while OpenDive listens, even briefly before you go on talking, and again at each step, this goes to " + provider(p).to +
         ": a picture of the display you're using, with everything on it, also private windows and notifications; the picture before its last steps; the names of the menu commands of the app in front; and everything heard since you started listening, also talk that wasn't meant for OpenDive, with what it did, typed and said. OpenDive forgets all of it when you stop listening."];
   }
   function check(key, on, text) {

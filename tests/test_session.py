@@ -9,15 +9,18 @@ import pytest
 from fastcu.live import session as SE
 from fastcu.live import trace as TR
 from fastcu.live import words as W
-from fastcu.live.speech import BROKEN, END, KEEP, REVISE, STOP, TYPED, WORD, LineSource, WordEvent
+from fastcu.live.speech import BROKEN, END, KEEP, PAUSE, REVISE, STOP, TYPED, WORD, LineSource, WordEvent
 
 
 class Pilot:
     def __init__(self, *ends):
-        self.ran, self.ends, self.warmed = [], list(ends), 0
+        self.ran, self.ends, self.warmed, self.guessed = [], list(ends), 0, []
 
     def warm(self):
         self.warmed += 1
+
+    def guess(self, said, also, session):
+        self.guessed.append((said, also))
 
     def run(self, said, session, whole=False):
         self.ran.append(said)
@@ -49,6 +52,38 @@ def test_a_command_is_everything_up_to_the_pause():
     ("go up", ["go up"]), ("okay so open notes", ["open notes"])])
 def test_stop_and_noise(said, runs):
     assert say(session(), said) == runs
+
+
+@pytest.mark.parametrize("words, draft, guessed", [
+    ("open", "open notes", [("open notes", [])]), ("ah open", "ah open notes", [("open notes", [])]), ("", "um okay", []), ("", "", []),
+    ("open", "open notes stop", []), ("stop", "stop the music", []), ("open nodes", "open notes now", [("open notes now", ["open nodes now"])])])
+def test_a_short_pause_asks_ahead_for_what_the_command_would_be(words, draft, guessed):
+    s = session()
+    for w in words.split():
+        s.on_event(WordEvent(WORD, w))
+    s.on_event(WordEvent(PAUSE, draft))
+    assert s.pilot.guessed == guessed and s.pilot.ran == []
+
+
+def test_a_short_pause_in_the_rest_of_a_half_sentence_counts_all_of_it_and_none_does_during_a_task():
+    s = session(SE.UNFINISHED)
+    say(s, "press the")
+    s.on_event(WordEvent(WORD, "down"))
+    s.on_event(WordEvent(PAUSE, "down arrow"))
+    assert s.pilot.guessed == [("press the down arrow", [])]
+    s = session()
+    h = SE.Heard(s)
+    for ev in (WordEvent(WORD, "wait"), WordEvent(PAUSE, "wait a bit"), WordEvent(WORD, "please"), WordEvent(END)):
+        s.events.put(ev)
+    assert h.take() == ["wait please"] and s.pilot.guessed == []
+    s.events.put(WordEvent(WORD, "and"))
+    s.events.put(WordEvent(PAUSE, "and then"))
+    h.take(), h.close()
+    assert [e.kind for e in s.deferred] == [WORD]
+    s.deferred.clear()
+    for ev in (WordEvent(PAUSE, "yes"), WordEvent(WORD, "confirm", time.monotonic() + 2), WordEvent(PAUSE, "confirm"), WordEvent(END)):
+        s.events.put(ev)
+    assert s.confirm("Really?") and s.pilot.guessed == [] and s.deferred == []
 
 
 def test_a_stop_drops_what_was_said_so_far():

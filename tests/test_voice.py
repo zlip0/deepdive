@@ -8,7 +8,7 @@ import pytest
 
 from fastcu.live import __main__ as cli
 from fastcu.live import voice as V
-from fastcu.live.speech import BROKEN, END, REVISE, WORD
+from fastcu.live.speech import BROKEN, END, PAUSE, REVISE, WORD
 from fastcu.live.words import drop_hesitations
 
 SR, STEP = V.SR, V.STEP
@@ -142,6 +142,19 @@ def test_one_end_per_utterance_after_the_silence_and_words_after_it_start_a_new_
     assert rec.starts == 2 and lis.utterances == 2
 
 
+def test_a_short_pause_tells_the_words_so_far_once_and_again_when_they_change():
+    audio = np.concatenate([quiet(0.3), tone(0.4), quiet(0.4), tone(0.4), quiet(1.0)])
+    rec = FakeRec(hyps(*["open:0.9"] * 12, "open:0.9 the:0.4", "open:0.9 the:0.9 notes:0.9"))
+    out, _ = run_listener(rec, audio, pause_ms=240)
+    told = [(h.kind, h.text) for h in out if h.kind in (PAUSE, END)]
+    assert told == [(PAUSE, "open"), (PAUSE, "open the"), (PAUSE, "open the notes"), (END, "")]
+    pause, end = [h.t for h in out if h.kind in (PAUSE, END)][-2:]
+    assert 0.2 <= end - pause <= 0.35
+    assert not [h for h in run_listener(FakeRec(hyps("open:0.9")), audio)[0] if h.kind == PAUSE]
+    words = FakeRec(hyps(*[" ".join(["a:0.9"] * (i + 1)) for i in range(40)]))          # never the same twice
+    assert len([h for h in run_listener(words, np.concatenate([tone(0.4), quiet(2.0)]), eos_ms=1600, pause_ms=80)[0] if h.kind == PAUSE]) == V.PAUSES
+
+
 def test_eos_ms_changes_when_the_end_comes_and_a_short_pause_does_not_split():
     rec = FakeRec(hyps("open:0.9", "open:0.9 notes:0.9"))
     audio = np.concatenate([tone(0.5), quiet(0.3), tone(0.5), quiet(1.5)])
@@ -213,7 +226,7 @@ def test_voice_source_yields_word_events_and_logs_each_utterance(tmp_path):
     audio = np.concatenate([quiet(0.3), tone(0.8), quiet(1.0)])
     src = V.VoiceSource(V.WavInput("", audio=audio, tail_s=0), FakeRec(hyps("Open:0.9", "Open:0.9 Notes.:0.9")), log=logs.append)
     evs = list(src.events())
-    assert [(e.kind, e.text) for e in evs] == [(WORD, "open"), (WORD, "notes"), (END, "")]
+    assert [(e.kind, e.text) for e in evs] == [(WORD, "open"), (WORD, "notes"), (PAUSE, "open notes"), (END, "")]
     assert logs == ['voice: heard "open notes"']
     assert all(isinstance(e.t, float) for e in evs)
 

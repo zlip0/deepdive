@@ -500,6 +500,13 @@ def panel_frame(visible_frame, page_w: float, page_h: float) -> tuple:
     return x + (w - pw) / 2, y + h + TOP - ph, pw, ph
 
 
+def room_below(frame, visible, island: float) -> tuple:
+    """Where on this screen OpenDive may draw: its visible frame, and never beside or behind the camera island (`island` points
+    high): with a hidden menu bar the visible frame reaches up there."""
+    x, y, w, h = visible
+    return x, y, w, min(y + h, frame[1] + frame[3] - island) - y
+
+
 def mask_rects(width: float, surfaces: list, panel_w: float, panel_h: float):
     """The page's rounded shapes ([x, y, w, h, r] from the HUD root's top-left; the root is centred horizontally and sits PAD
     below the panel's top edge) as rectangles of the material's mask image (bottom-left origin, not flipped): [(x, y, w, h, r)]."""
@@ -634,6 +641,9 @@ def objc_classes() -> dict:
         def stepAside_(self, obj):
             _guard(self.shell.step_aside)
 
+        def screensChanged_(self, note):
+            _guard(self.shell.screens_changed)
+
         def comeBack_(self, obj):
             _guard(self.shell.come_back)
 
@@ -705,8 +715,7 @@ class Shell:
             ACTIVITY_USER_INITIATED_ALLOW_IDLE_SLEEP, "OpenDive interface")
 
         # the HUD panel (created first: its web view decides whether this Mac gets the transparent look)
-        vf = AppKit.NSScreen.mainScreen().visibleFrame()
-        self.room = (vf.origin.x + OFFSCREEN_DX, vf.origin.y, vf.size.width, vf.size.height)
+        self.look_at_screen()
         x, y, _, _ = panel_frame(self.room, 0, 0)
         panel = C["Panel"].alloc().initWithContentRect_styleMask_backing_defer_(
             AppKit.NSMakeRect(x, y, PANEL_W, PANEL_H), STYLE_BORDERLESS | STYLE_NONACTIVATING, BACKING_BUFFERED, False)
@@ -745,6 +754,8 @@ class Shell:
         panel.setContentView_(content)
         # not ordered in here: nothing is on screen until there is something to show (show_panel)
         self.panel, self.effect, self.hud = panel, effect, hud
+        AppKit.NSNotificationCenter.defaultCenter().addObserver_selector_name_object_(
+            self.handler, "screensChanged:", AppKit.NSApplicationDidChangeScreenParametersNotification, None)
 
         self._main_menu()
         self._menu()
@@ -1054,6 +1065,29 @@ class Shell:
         self.away = False
         self.engine.text()
 
+    def look_at_screen(self) -> None:
+        """Which screen the person is at, and how much of it is free. It changes while OpenDive runs: another display, a menu bar
+        that hides."""
+        s = self.AppKit.NSScreen.mainScreen()
+        if s is None:                              # no display at all, for a moment
+            return
+        f, v = s.frame(), s.visibleFrame()
+        island = float(s.safeAreaInsets().top) if hasattr(s, "safeAreaInsets") else 0.0
+        x, y, w, h = room_below((f.origin.x, f.origin.y, f.size.width, f.size.height), (v.origin.x, v.origin.y, v.size.width, v.size.height), island)
+        self.room = (x + OFFSCREEN_DX, y, w, h)
+
+    def place_panel(self, page_w: float, page_h: float) -> tuple:
+        """The panel to its place, for a page this large; its size. macOS moves windows too: where it was says nothing."""
+        f, (x, y, w, h) = self.panel.frame(), panel_frame(self.room, page_w, page_h)
+        if max(abs(f.origin.x - x), abs(f.origin.y - y), abs(f.size.width - w), abs(f.size.height - h)) > 0.5:
+            self.panel.setFrame_display_(self.AppKit.NSMakeRect(x, y, w, h), True)
+        return w, h
+
+    def screens_changed(self) -> None:
+        self.look_at_screen()
+        f = self.panel.frame()
+        self.place_panel(f.size.width - 2 * PAD, f.size.height - 2 * PAD)
+
     def show_panel(self, on: bool) -> None:
         """The HUD panel on / off the screen (never key by this: canBecomeKeyWindow decides that)."""
         if on == self.visible:
@@ -1061,6 +1095,7 @@ class Shell:
         dlog(f"panel {'shown' if on else 'hidden'}")
         self.visible = on
         if on:
+            self.screens_changed()
             self._set_alpha(0.0)                   # the material comes in with the capsule, not before it
             self.panel.orderFrontRegardless()
             self.fade_panel(1.0)
@@ -1318,9 +1353,7 @@ class Shell:
         self.touch = c.get("touch") is True
         if not self.aside:
             self.panel.setIgnoresMouseEvents_(not self.touch)
-        f, (x, y, W, h) = self.panel.frame(), panel_frame(self.room, c["width"], c["height"])
-        if abs(f.size.height - h) > 0.5 or abs(f.size.width - W) > 0.5:
-            self.panel.setFrame_display_(AppKit.NSMakeRect(x, y, W, h), True)
+        W, h = self.place_panel(c["width"], c["height"])
         if self.opaque:
             self.panel.invalidateShadow()
             if c.get("visible"):

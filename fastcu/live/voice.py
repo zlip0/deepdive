@@ -7,7 +7,7 @@
 
 A word is emitted when it is complete (a later word has started, or the speaker paused) and either sure or unchanged for a
 while. At the end of speech (eos_ms of silence) the rest follows, then the whole utterance as it was finally read when that
-differs (REVISE), then one `end`.
+differs (REVISE), then one `end`. Sooner, after PAUSE_MS of silence, a `pause` tells the words so far: they may be all.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from typing import Iterable, Iterator, Protocol
 
 import numpy as np
 
-from .speech import BROKEN, END, REVISE, WORD, WordEvent
+from .speech import BROKEN, END, PAUSE, REVISE, WORD, WordEvent
 
 SR = 16000
 STEP = 1280                     # 80 ms
@@ -250,6 +250,7 @@ class Recognizer(Protocol):
 
 # ------------------------------------------------------------------------------------------ which words are final
 
+PAUSE_MS, PAUSES = 240, 3   # so much silence may be the end already; told at most so many times in one utterance
 SURE, STABLE = 0.9, 4      # this confident, or unchanged for this many steps
 
 
@@ -364,7 +365,7 @@ def level01(block, floor_db: float = -55.0, top_db: float = -15.0) -> float:
 @dataclass
 class Heard:
     """What the Listener produces: a word or an end, with audio times for measurement."""
-    kind: str                       # word | end | revise (the final reading, right before the end)
+    kind: str                       # word | pause | end | revise (the final reading, right before the end)
     text: str = ""
     t: float = 0.0                  # audio time (s) when it was emitted
     conf: float | None = None
@@ -379,10 +380,14 @@ class Listener:
     `eos_ms` without speech (or at `max_utt_s`, or at the end of the input) the held words are flushed from
     the final hypothesis and one `end` follows, if the utterance had any word."""
 
-    def __init__(self, recognizer: Recognizer, eos_ms: int = 500, vad=None, preroll_ms: int = 320, max_utt_s: float = 15.0, on_hyp=None):
+    def __init__(self, recognizer: Recognizer, eos_ms: int = 500, vad=None, preroll_ms: int = 320, max_utt_s: float = 15.0, on_hyp=None, pause_ms: int = 0):
+        """pause_ms: this much silence is told as a `pause`, with the words so far (0: never)."""
         self.rec = recognizer
         self.committer = Committer()
         self.eos_steps = max(1, int(round(eos_ms / (STEP_S * 1000))))
+        self.pause_steps = int(round(pause_ms / (STEP_S * 1000)))
+        self.asked = False                      # the recognizer was asked for its final words, and nothing was said since
+        self.told, self.pauses = "", 0          # the words the last `pause` of this utterance told, and how many there were
         self.vad = vad or EnergyVad()
         self.pre_n = max(0, int(round(preroll_ms / (STEP_S * 1000))))
         self.max_steps = int(max_utt_s / STEP_S)
@@ -431,12 +436,12 @@ class Listener:
             self.active, self.silent, self.steps = True, 0, 0
             self.rec.start()
             self.committer.reset()
-            self.hyp = []
+            self.hyp, self.told, self.pauses, self.asked = [], "", 0, False
             feed, self.pre = self.pre, []
         else:
             feed = [block]
         if speech:
-            self.silent = 0
+            self.silent, self.asked = 0, False
             self.last_speech_t = self.now
         else:
             self.silent += 1
@@ -447,7 +452,19 @@ class Listener:
         self.steps += 1
         if self.silent >= self.eos_steps or self.steps >= self.max_steps:
             out += self._end()
+        elif self.pause_steps and self.silent >= self.pause_steps:
+            out += self._pause()
         return out
+
+    def _pause(self) -> list[Heard]:
+        """The words so far, once; again when they are read otherwise while the silence goes on."""
+        if self.silent == self.pause_steps and self.hyp and hasattr(self.rec, "pause"):
+            self.asked = self.rec.pause()        # the drafts are often not right to the end: its final words come sooner so
+        said = " ".join(w for w, _ in self.hyp)
+        if not said or said == self.told or self.pauses >= PAUSES:
+            return []
+        self.told, self.pauses = said, self.pauses + 1
+        return [Heard(PAUSE, said, self.now)]
 
     def _written(self, hyp):
         return hyp if self.rewrite is None else list(self.rewrite(hyp))
@@ -460,7 +477,7 @@ class Listener:
                 for c in self.committer.update(self.hyp, self.now, self.silent)]
 
     def _end(self) -> list[Heard]:
-        final = self._written(normalize_words(self.rec.finish())) if self.steps else []
+        final = self._written(normalize_words(self.rec.finish(asked=True) if self.asked else self.rec.finish())) if self.steps else []
         if getattr(self.rec, "failed", False):       # the speech model could not hear it: no words, not even its drafts
             said = [c.word for c in self.committer.committed]
             self.active, self.pre, self.silent = False, [], 0
@@ -497,9 +514,10 @@ class VoiceSource:
     utterance: what was emitted and, if the model changed its mind after a word was emitted, what it
     finally heard."""
 
-    def __init__(self, audio: AudioInput, recognizer: Recognizer, eos_ms: int = 500, vad=None, log=None, clock=time.monotonic, silence_warn_s: float = 3.0):
+    def __init__(self, audio: AudioInput, recognizer: Recognizer, eos_ms: int = 500, vad=None, log=None, clock=time.monotonic, silence_warn_s: float = 3.0,
+                 pause_ms: int = PAUSE_MS):
         self.audio, self.rec, self.log, self.clock = audio, recognizer, log, clock
-        self.listener = Listener(recognizer, eos_ms=eos_ms, vad=vad)
+        self.listener = Listener(recognizer, eos_ms=eos_ms, vad=vad, pause_ms=pause_ms)
         self.silence_warn_steps = int(silence_warn_s / STEP_S)
         self.heard: list[Heard] = []
         self.on_level = None                    # optional: called with the level (0..1) of every audio block

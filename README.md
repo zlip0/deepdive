@@ -31,6 +31,10 @@ your voice ──► Scribe ──► DeepSeek ───────────
 - It chooses a command from the app's own menus by name when one does what you want, else a shortcut it is sure of, else it clicks.
   Menus that list what is yours (recent files, history, bookmarks, windows) are never read; they are told by their English names.
 
+The question to DeepSeek already goes out at a short pause (0.24 s), before it is certain that you have finished: the answer is there sooner. ElevenLabs is asked for its final words then, too. When you
+go on talking, or the words are read differently in the end, it is not used and the question is asked again. So a picture of the display can be sent in
+the middle of a sentence, up to three times in one. Not when OpenDive is set to ask before each request.
+
 Both are in the cloud. Nothing else is sent: no lists of apps, page text, links, file names, browser tabs or window titles (what is on the screen is in the picture). There is no fallback: when a
 model can't be used, OpenDive says so and does nothing.
 
