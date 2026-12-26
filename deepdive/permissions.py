@@ -2,7 +2,6 @@
 
 Accessibility (to click and type) and Screen Recording (to see the screen) are always needed; the microphone only when DeepDive listens (not with --no-voice or --voice-file).
 deepdive/permissions_window.py shows the ones that are missing and goes on by itself once they are on.
-Automation is not asked for here: macOS asks the first time DeepDive drives an app.
 Screen Recording takes effect when DeepDive starts again: macOS offers "Quit & Reopen" right after the switch.
 
 The checks never show a macOS prompt; `request` does (or opens System Settings at the right pane).

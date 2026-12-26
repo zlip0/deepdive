@@ -37,14 +37,14 @@ def test_info_plist_is_valid_and_asks_for_what_deepdive_uses():
     assert p["CFBundleExecutable"] == "DeepDive" and p["CFBundleIconFile"] == "DeepDive"   # MacOS/DeepDive, DeepDive.icns
     assert p["CFBundleIdentifier"] == "com.zlip0.deepdive"
     assert p["LSUIElement"] is True                    # a menu-bar app, like the interface's accessory policy
-    assert p["NSMicrophoneUsageDescription"] and p["NSAppleEventsUsageDescription"]
+    assert p["NSMicrophoneUsageDescription"] and "NSAppleEventsUsageDescription" not in p     # it drives no app by Apple events
     assert p["LSMinimumSystemVersion"] == "14.0"
 
 
-def test_entitlements_allow_the_microphone_and_apple_events_and_no_sandbox():
+def test_entitlements_allow_the_microphone_but_no_apple_events_and_no_sandbox():
     with open(os.path.join(MAC, "entitlements.plist"), "rb") as f:
         e = plistlib.load(f)
-    assert e["com.apple.security.device.audio-input"] and e["com.apple.security.automation.apple-events"]
+    assert e["com.apple.security.device.audio-input"] and "com.apple.security.automation.apple-events" not in e
     assert "com.apple.security.app-sandbox" not in e   # Accessibility control of other apps needs no sandbox
 
 

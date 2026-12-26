@@ -6,8 +6,7 @@
        time (libffi).
      - disable-library-validation: Python loads many extension modules from site-packages; they are all
        signed by us, but a pip wheel can dlopen a helper that is not a Mach-O we saw at build time.
-     - device.audio-input: the microphone. Without it macOS never shows the microphone prompt.
-     - automation.apple-events: osascript for system actions (the Automation prompts). -->
+     - device.audio-input: the microphone. Without it macOS never shows the microphone prompt. -->
 <plist version="1.0">
 <dict>
 	<key>com.apple.security.cs.allow-jit</key>
@@ -17,8 +16,6 @@
 	<key>com.apple.security.cs.disable-library-validation</key>
 	<true/>
 	<key>com.apple.security.device.audio-input</key>
-	<true/>
-	<key>com.apple.security.automation.apple-events</key>
 	<true/>
 </dict>
 </plist>

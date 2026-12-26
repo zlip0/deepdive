@@ -40,30 +40,45 @@ the middle of a sentence, up to three times in one. Not when DeepDive is set to 
 Both are in the cloud. Nothing else is sent: no lists of apps, page text, links, file names, browser tabs or window titles (what is on the screen is in the picture). There is no fallback: when a
 model can't be used, DeepDive says so and does nothing.
 
-## Opening the app the first time
+**What stays on your Mac:** DeepDive.app keeps a log of each session in `~/Library/Application Support/DeepDive/live_traces/`: what was heard or typed,
+what the model answered, and each step with the text it typed. Pictures of the screen are never saved. The logs are sent nowhere, and those older than 7 days are deleted
+when DeepDive next starts. You can delete them any time.
+
+## Install
+
+Download the DMG from [Releases](https://github.com/zlip0/deepdive/releases). It needs macOS 14 or later on Apple Silicon. Then add your own API keys for
+**ElevenLabs** (hearing) and **Vercel** (DeepSeek) in **Settings › Accounts**; they are kept in your Keychain, and what you use is billed by those two.
+
+### Opening it the first time
 
 DeepDive.app is not notarized by Apple (that needs a paid developer account), so macOS stops a downloaded copy once:
 
 1. Drag DeepDive to Applications and open it. macOS says it can't check the app. Choose **Done**, not **Move to Trash**.
 2. Open **System Settings › Privacy & Security**, scroll down, and choose **Open Anyway** next to DeepDive.
-3. Choose **Open Anyway** once more. From then on it opens normally.
+3. Choose **Open Anyway** once more; macOS may ask for your password. From then on it opens normally.
+
+The button is there for about an hour after you tried to open the app. If it is gone, open DeepDive again.
 
 Then DeepDive asks for its permissions. **After an update** macOS sees another app and may not count them any more, although the switches are still on: in
 **Privacy & Security**, under Accessibility and under Screen Recording, take DeepDive off the list with **−**, open it again and allow it anew.
 
-Only do this for a copy you got from this repository. Or run it from the source, as below.
+Only do this for a copy you got from this repository. Or run it from the source.
 
-## Get started
+## Run it from the source
 
-It needs macOS 14 or later on Apple Silicon, and Python 3.11 or newer:
+This needs Python 3.11 or newer and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv venv --python 3.12 && uv pip install -r requirements.txt
 .venv/bin/python -m deepdive
 ```
 
-macOS asks for **Microphone**, **Accessibility** and **Screen Recording**. Then add your API keys in **Settings › Accounts**; they
-are kept in your Keychain.
+macOS asks for **Microphone**, **Accessibility** and **Screen Recording**, here for the terminal you start it from. The session logs are then in `live_traces/` in this folder.
+
+To build **DeepDive.app** (its own Python inside), run `packaging/macos/build.sh`; see
+[packaging/macos](packaging/macos/README.md).
+
+## Shortcuts
 
 | Key | |
 |---|---|
@@ -71,9 +86,6 @@ are kept in your Keychain.
 | **Esc Esc** | stop |
 
 Listening is switched on and off in the menu. **Stop Listening** ends everything at once, also what DeepDive is in the middle of.
-
-To build **DeepDive.app** (its own Python inside), run `packaging/macos/build.sh`; see
-[packaging/macos](packaging/macos/README.md).
 
 ## The code
 

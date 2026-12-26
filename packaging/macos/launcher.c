@@ -3,7 +3,7 @@
  * It starts the Python that ships inside the bundle (Contents/Resources/python, from
  * python-build-standalone) in this same process and runs `deepdive.app`. Running Python in-process,
  * not exec'ing a python binary, keeps the app's own code signature and Info.plist in charge, so
- * macOS asks for Microphone, Accessibility, Screen Recording and Automation on behalf of "DeepDive"
+ * macOS asks for Microphone, Accessibility and Screen Recording on behalf of "DeepDive"
  * and remembers the answers for the app.
  *
  * Layout it expects (packaging/macos/build.sh makes it):

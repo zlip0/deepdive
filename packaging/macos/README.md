@@ -20,12 +20,12 @@ cache); notarization adds a few minutes per upload.
 | `Contents/Resources/python/` | CPython from [python-build-standalone](https://github.com/astral-sh/python-build-standalone), pinned by sha256 in [`config.sh`](config.sh), with the wheels of [`requirements-app.txt`](requirements-app.txt) |
 | `Contents/Resources/app/` | the `fastcu` and `deepdive` packages, `LICENSE`, the build's `pip freeze` and commit |
 | `Contents/Resources/DeepDive.icns` | `assets/icon/DeepDive.icns` |
-| `Contents/Info.plist` | from [`Info.plist.in`](Info.plist.in): bundle id, version, menu-bar app (`LSUIElement`), the Microphone and Automation prompts' text |
+| `Contents/Info.plist` | from [`Info.plist.in`](Info.plist.in): bundle id, version, menu-bar app (`LSUIElement`), the Microphone prompt's text |
 
-Why an in-process launcher and not a script that runs `python`: macOS gives Microphone, Accessibility,
-Screen Recording and Automation permission to the *app's* code signature. With Python running inside
+Why an in-process launcher and not a script that runs `python`: macOS gives Microphone, Accessibility
+and Screen Recording permission to the *app's* code signature. With Python running inside
 `DeepDive`'s own process, the prompts say "DeepDive", the grants stick to DeepDive, and the Info.plist
-texts are used.
+text is used.
 
 It needs macOS 14 or later. No model is inside or downloaded: they are in the cloud.
 
