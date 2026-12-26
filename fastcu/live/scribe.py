@@ -48,6 +48,7 @@ LEAD_S = 2.0                # silence at the start of a connection
 CONNECT_S = 3.0             # from the utterance's start: no connection by then (and it is over): it failed
 FINAL_S = 1.5               # from the commit to the final text
 EARLY_GAP_S = 1.0           # the final words of what was said so far are asked for early at most this often
+REST_MAX = 64               # refused twice in a row and more often: it is left alone for 4, 16, at most so many utterances
 IDLE_S = 12.0               # a quiet connection is closed by us before the server does (15 s)
 
 ERRORS = {
@@ -197,6 +198,7 @@ class Connection:
         self.parts: list[str] = []
         self.partial = ""
         self.awaiting, self.final = 0, False
+        self.over = ""                                 # the message after which it was closed
         self._wake_r, self._wake_w = socket.socketpair()
         self._wake_w.setblocking(False)
         self.thread = threading.Thread(target=self._run, name="fastcu-scribe", daemon=True)
@@ -252,7 +254,7 @@ class Connection:
         try:
             sock, rest = dial(self.url, {"xi-api-key": self.key, "User-Agent": "DeepDive"}, self.timeout)
             self._loop(sock, Frames(), rest)
-            why = ScribeError("the connection was closed")
+            why = ScribeError("the connection was closed", self.over)
         except ScribeError as e:
             why = e
         except (TimeoutError, socket.timeout):
@@ -327,7 +329,7 @@ class Connection:
                 self.partial = ""
                 self._answered()
             elif kind == NOTHING_SAID and self.awaiting:
-                self.partial, self.closing = "", True
+                self.partial, self.closing, self.over = "", True, kind
                 self._answered()
             elif kind in ERRORS or kind == NOTHING_SAID:
                 raise ScribeError(ERRORS.get(kind, "ElevenLabs heard no speech"), kind)
@@ -359,7 +361,8 @@ class ScribeRecognizer:
         self.failed = False                            # this utterance was not heard: what came of it is no command
         self.audio: list[np.ndarray] = []
         self.sent = 0                                  # blocks sent to Scribe
-        self.quick = True                              # may the final words be asked for early? Not after that went wrong once
+        self.quick = True                              # may the final words of this utterance be asked for early?
+        self.refused = self.rest = 0                   # how often in a row that went wrong; for so many utterances it is not tried
         self.early = False                             # they were, in this utterance
         self.committed = 0.0                           # when they were asked for last
         self.begun = False
@@ -390,6 +393,7 @@ class ScribeRecognizer:
     def start(self) -> None:
         self.audio, self.sent, self.last = [], 0, []
         self.failed, self.begun, self.early, self.started = False, False, False, self.clock()
+        self.quick, self.rest = not self.rest, max(0, self.rest - 1)
 
     def feed(self, chunk: np.ndarray) -> list:
         block = np.asarray(chunk, np.float32).reshape(-1).copy()
@@ -399,7 +403,7 @@ class ScribeRecognizer:
             if not self.may_send():
                 return []
             why = self._to_scribe()
-            if why is not None and self._again():
+            if why is not None and self._again(why):
                 why = self._to_scribe()
             c = self.conn
             if why is None and c is not None:
@@ -418,11 +422,14 @@ class ScribeRecognizer:
         self.early, self.committed = True, self.clock()
         return self._to_scribe(commit=True) is None
 
-    def _again(self) -> bool:
-        """Asking early went wrong: all of the utterance goes to a new connection, and that is never done again."""
+    def _again(self, why: ScribeError) -> bool:
+        """Asking early went wrong: all of the utterance goes to a new connection. It is tried again with the next one; when it
+        keeps going wrong, less and less often, as each time costs about a second."""
         if not self.early:
             return False
-        self.log("voice: Scribe did not take a pause in the middle; what was said is sent once more, as a whole")
+        self.refused += 1
+        self.rest = 0 if self.refused == 1 else min(4 ** (self.refused - 1), REST_MAX)
+        self.log(f"voice: Scribe did not take a pause in the middle ({why.code or why}); what was said is sent once more, as a whole")
         self._drop()
         self.quick = self.early = self.begun = False
         self.sent, self.started = 0, self.clock()
@@ -438,10 +445,12 @@ class ScribeRecognizer:
                 return []
             if not self.failed:
                 why = self._final(asked and self.early)
-                if why not in (None, "stopped") and self._again():
+                if why not in (None, "stopped") and self._again(why):
                     why = self._final(False)
                 c = self.conn
                 if why is None:
+                    if self.early:
+                        self.refused = 0
                     self.calls += 1
                     self.last_error = ""
                     return c.words()
@@ -457,11 +466,11 @@ class ScribeRecognizer:
     def _final(self, asked: bool):
         """The final words are there: None. Else why not."""
         c = self.conn
-        if asked and c is not None and not c.partial:         # (a partial since then: it heard something the level detector did not)
+        if asked and c is not None:                           # never ask again before it has answered: it refuses that (commit_throttled)
             why = self._wait_final(c)
             if why is None and not c.parts:                    # there were words: one more look at all of it
                 return ScribeError("ElevenLabs heard no speech")
-            if why is not None or not c.partial:
+            if why is not None or not c.partial:               # (a partial after the answer: it heard something the level detector did not)
                 return why
         why = self._to_scribe(commit=True)
         return why or (self._wait_final(self.conn) if self.conn is not None else ScribeError("the connection was closed"))

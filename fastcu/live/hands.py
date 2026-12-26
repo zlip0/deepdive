@@ -147,16 +147,27 @@ class Hands:
                 key = {"down": "page_down", "up": "page_up", "top": "home", "bottom": "end"}[way]
                 self.ops.key(key)
                 return p.done(key)
-            area = self._scroll_area(front)
-            at = middle(area) if area else (None, None)
-            page = max(200.0, min(1200.0, 0.75 * area[3])) if area else 500.0
-            if way in ("up", "down"):
-                self.ops.scroll_by(*at, way, page)
-            else:
-                for i in range(8):
-                    self.ops.scroll_by(*(at if i == 0 else (None, None)), "up" if way == "top" else "down", 4 * page)
-            return p.done("at {:.0f}, {:.0f}".format(*at) if area else "at the pointer")
+            return p.done(self._wheel(front, way))
         p.run = run
+        return p
+
+    def _wheel(self, front: dict, way: str) -> str:
+        area = self._scroll_area(front)
+        at = middle(area) if area else (None, None)
+        page = max(200.0, min(1200.0, 0.75 * area[3])) if area else 500.0
+        if way in ("up", "down"):
+            self.ops.scroll_by(*at, way, page)
+        else:
+            for i in range(8):
+                self.ops.scroll_by(*(at if i == 0 else (None, None)), "up" if way == "top" else "down", 4 * page)
+        return "at {:.0f}, {:.0f}".format(*at) if area else "at the pointer"
+
+    def wheel(self, front: dict, way: str) -> Plan | None:
+        """After `scroll` moved nothing: a page that scrolls a part of itself may not take the keys. None when it was the wheel already."""
+        if not self.ops.is_browser(front):
+            return None
+        p = Plan("scroll", f"Scroll {'to the ' if way in ('top', 'bottom') else ''}{way}", f"scroll {way} with the wheel", front.get("name", ""))
+        p.run = lambda: p.done(self._wheel(front, way))
         return p
 
     # -- keys, apps, websites

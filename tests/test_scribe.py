@@ -26,7 +26,9 @@ QUIET = np.zeros(V.STEP, np.float32)
 class Server:
     """One word per 0.4 s of sound; nothing before 2 s of audio; a commit is answered with all of it.
     mode: ok | auth | mute (never a final) | hangup (after the first sound) | noop (sound is no speech) | throttle (a commit is
-    refused, the first `refuse` times)."""
+    refused, the first `refuse` times) | late (as the real one, 26 December 2026: a commit is answered after `late` seconds, and another
+    one before that is refused)."""
+    late = 0.2
 
     def __init__(self, words, mode="ok", delay=0.0):
         self.words, self.mode, self.delay = words.split(), mode, delay
@@ -68,6 +70,7 @@ class Server:
             self.say(c, message_type="session_started", session_id="x", config={})
             self.say(c, op=9)
             got = loud = 0
+            due = 0.0
             while True:
                 a, b = f.read(2)
                 n = b & 0x7F
@@ -95,7 +98,13 @@ class Server:
                     if self.mode == "throttle" and self.commits <= self.refuse:
                         self.say(c, message_type="commit_throttled", error="too many")
                         return c.close()
-                    if self.mode == "noop" or self.mode == "deaf" and self.commits <= self.refuse:
+                    if self.mode == "late":
+                        if time.monotonic() < due:
+                            self.say(c, message_type="commit_throttled", error="too many")
+                            return c.close()
+                        due = time.monotonic() + self.late
+                        threading.Timer(self.late, self.say, (c,), {"message_type": "committed_transcript", "text": said}).start()
+                    elif self.mode == "noop" or self.mode == "deaf" and self.commits <= self.refuse:
                         self.say(c, message_type="insufficient_audio_activity", error="no speech")
                     elif self.mode != "mute":
                         self.say(c, message_type="committed_transcript", text=said and said.capitalize() + ".")
@@ -155,6 +164,15 @@ def test_the_final_words_are_asked_for_at_the_short_pause_and_not_twice(made):
     assert srv.commits == 1 and said == [] and rec.calls == 1
 
 
+def test_the_end_waits_for_the_answer_to_the_pause_and_does_not_ask_again(made):
+    rec, srv, said, logs = made(mode="late")                       # the end comes 0.12 s after the pause here, the answer 0.2 s after it
+    for n in (1, 2):
+        rec.committed = 0.0
+        words, _, end = early(rec, [LOUD] * 25 + [QUIET] * 8, pace=0.03)
+        assert words == "open a new tab please".split() and end == "end" and srv.commits == n and len(srv.requests) == 1, logs
+    assert said == [] and rec.refused == 0 and rec.last_ms < 150   # (not a whole answer's time once more)
+
+
 def test_what_is_said_after_a_short_pause_goes_on_from_it(made, monkeypatch):
     monkeypatch.setattr(S, "EARLY_GAP_S", 0.0)
     rec, srv, said, _ = made()                                     # (the server begins its words again after a commit)
@@ -168,13 +186,27 @@ def test_what_is_said_after_a_short_pause_goes_on_from_it(made, monkeypatch):
 
 @pytest.mark.parametrize("mode", ["throttle", "deaf"])
 @pytest.mark.parametrize("more", [0, 10])
-def test_when_scribe_refuses_the_pause_nothing_is_lost_and_it_is_not_tried_again(made, mode, more):
+def test_when_scribe_refuses_the_pause_nothing_is_lost_and_the_next_one_is_asked_early_again(made, mode, more):
     rec, srv, said, logs = made(mode=mode)
     words, _, end = early(rec, [LOUD] * 25 + [QUIET] * 4 + [LOUD] * more + [QUIET] * 8)
     assert words == "open a new tab please".split() and end == "end" and said == [] and rec.failures == 0
     assert not rec.quick and len(srv.requests) == 2 and srv.commits == 2 and any("once more" in x for x in logs)
-    n = srv.commits
+    assert any({"throttle": "commit_throttled", "deaf": "insufficient_audio_activity"}[mode] in x or "heard no speech" in x for x in logs)      # and why
+    n, rec.committed = srv.commits, 0.0
     assert early(rec, SAY + [QUIET] * 3)[0] == "open a new tab please".split() and srv.commits == n + 1
+    assert rec.quick and rec.early and rec.refused == 0
+
+
+def test_a_pause_that_scribe_keeps_refusing_is_tried_less_and_less_often(made):
+    rec, *_ = made()
+    tried = []
+    for n in range(100):
+        rec.start()
+        if rec.quick:
+            tried.append(n)
+            rec.early = True
+            assert rec._again(S.ScribeError("no", "commit_throttled")) and not rec.quick
+    assert tried == [0, 1, 6, 23, 88]
 
 
 def test_a_real_failure_is_still_one(made):

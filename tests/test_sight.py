@@ -509,6 +509,45 @@ def test_a_correction_changes_the_task_at_once(mac):
     assert [e["text"] for e in r.seen if e["type"] == "note"] == ["“no that is right”"] and told(r, 1)["done"][0].endswith("(also heard: no that is rite)")
 
 
+def slow(r, thought, said, came):
+    """An answer that is still on its way when this is said; `came` is set once nobody waits for it any more."""
+    def answer():
+        r.speak(said)
+        assert came.wait(1), "it was waited for"
+        return thought
+    return answer
+
+
+def test_words_said_while_it_thinks_are_asked_about_at_once(mac):
+    r, came = Run(mac), threading.Event()
+    r.thoughts = [{"steps": [{"do": "press", "keys": "down"}]}, slow(r, {"steps": [into("it", "one")]}, "no the other one", came),
+                  lambda: (came.set(), {"steps": [{"do": "press", "keys": "up"}]})[1], {"finished": True}]        # asked before the old answer came
+    r.say("pick it")
+    assert came.is_set() and told(r, 2)["said_since"] == ["no the other one"] and [k for k, _ in r.keys] == [125, 126]
+    assert "one" not in mac.field() and r.ends() == ["done"]
+
+
+def test_it_asks_again_early_once_before_a_step_and_stops_at_once(mac):
+    r, one, two = Run(mac), threading.Event(), threading.Event()
+    down = {"steps": [{"do": "press", "keys": "down"}]}
+    def talked():                                                                       # noqa: E306
+        one.set()
+        r.speak("and then we went home")
+        time.sleep(0)
+        assert not two.wait(0.3)                                                        # nobody asks a third time: this one is waited for
+        return down
+    r.thoughts = [down, slow(r, down, "we could go there tomorrow", one), talked, {"finished": True}]
+    r.say("pick it")
+    assert len(r.keys) == 2 and r.ends() == ["done"] and len(r.thought) == 4
+    r, came = Run(mac), threading.Event()
+    r.thoughts = [down, slow(r, down, "stop", came)]
+    mac.events.clear()
+    t = time.monotonic()
+    r.say("pick it")
+    assert time.monotonic() - t < 2 and r.ends() == ["stopped"] and len(r.keys) == 1
+    came.set()
+
+
 def test_said_between_two_steps_the_rest_waits_for_the_model(mac):
     r = Run(mac, [{"steps": [{"do": "press", "keys": "down"}, {"do": "press", "keys": "return"}]},
                                      {"finished": True}])
@@ -800,6 +839,19 @@ def test_the_model_is_told_when_a_scroll_moved_nothing(mac):
     r.display.rolls = False
     r.say("open the trash")
     assert told(r)["done"] == ["scroll the sidebar down" + S.STAYED]
+
+
+def test_a_page_that_does_not_take_the_keys_is_scrolled_with_the_wheel(mac):
+    wheels = lambda: [e["scroll"][0] for e in mac.events if isinstance(e, dict) and "scroll" in e]                    # noqa: E731
+    still, moved = np.zeros((300, 480, 3), np.int16), np.full((300, 480, 3), 200, np.int16)
+    for sees, wheel, what in ((lambda: moved if wheels() else still, True, S.CHANGED), (lambda: still, True, S.STAYED),       # it moved then, or not
+                              (lambda: moved if mac.events else still, False, S.CHANGED)):                                    # the keys were enough
+        mac.events.clear()
+        r = Run(mac, [{"steps": [{"do": "scroll", "way": "down"}]}, {"finished": True, "say": "x"}])
+        r.display.now = sees
+        r.say("go on")
+        assert [k for k, _ in r.keys] == [macos.parse_combo("page_down")[0]] and bool(wheels()) is wheel and all(d < 0 for d in wheels())
+        assert told(r)["done"][0].startswith("scroll") and (S.STAYED in told(r)["done"][0]) is (what == S.STAYED)
 
 
 def test_a_row_that_lights_up_is_no_scrolling():

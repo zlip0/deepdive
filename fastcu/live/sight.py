@@ -345,9 +345,14 @@ def read_thought(text: str, who: str = "Reasoning") -> Thought:
                    *(" ".join(str(d.get(k) or "").split())[:400] for k in ("say", "ask", "now", "later", "did", "heard")))
 
 
-def _unless_stopped(session, complete, *question) -> str:
-    """The model's answer. A stop does not wait for it: it may still come, and nobody reads it then."""
-    if session.stop_gate is None:
+class Overtaken(Exception):
+    """Something was said that changes the question: nobody waits for its answer any more."""
+
+
+def _unless_stopped(session, complete, *question, overtaken=None) -> str:
+    """The model's answer. A stop does not wait for it: it may still come, and nobody reads it then. The same when
+    overtaken(), asked again and again while it is on its way, says so: Overtaken."""
+    if session.stop_gate is None and overtaken is None:
         return complete(*question)
     if session.stopped:
         return ""                                  # nothing more is sent
@@ -363,6 +368,8 @@ def _unless_stopped(session, complete, *question) -> str:
         try:
             text, error = came.get(timeout=0.05)
         except queue.Empty:
+            if overtaken is not None and overtaken():
+                raise Overtaken from None
             continue
         if error is not None:
             raise error
@@ -577,10 +584,10 @@ class Pilot:
             step.pop("name")
 
     @staticmethod
-    def _thinking(session, fn, *args):
+    def _thinking(session, fn, *args, **more):
         session.note("thinking", on=True)
         try:
-            return fn(*args)
+            return fn(*args, **more)
         finally:
             session.note("thinking", on=False)
 
@@ -670,6 +677,20 @@ class Pilot:
                 session.log("aside", text=text)
             return bool(got)
 
+        warmed = False                             # someone began to speak while it thinks: another connection is open for that
+
+        def overtaken() -> bool:
+            """Was something said since it was asked? Then this answer would be thrown away: ask again now, not when it is there. At most
+            once before a step, and the first answer to a request is waited for (it tells whom the words were for)."""
+            nonlocal new, warmed
+            if put_off or session.dry_run:
+                return False
+            new = listen() or new
+            if heard.words and not warmed:
+                warmed = True
+                self.warm()
+            return new or heard.stopped
+
         def question_to_them(text: str) -> bool:
             """Ask, and wait. Was there an answer?"""
             nonlocal t0
@@ -686,9 +707,15 @@ class Pilot:
             new = listen() or new
             if halted():
                 break
-            given, first = first, None
-            th = last = given or self._think(said, session, shot, name, complete, done, last, list(map(heard.both, since)), prior)
+            given, first, new, warmed = first, None, new and bool(first), False
             n[1] += 1
+            try:
+                th = last = given or self._think(said, session, shot, name, complete, done, last, list(map(heard.both, since)), prior, overtaken=overtaken)
+            except Overtaken:
+                if not halted():
+                    put_off = True
+                    shot = self._look(session)
+                continue
             new = listen() or bool(given and new)  # (an answer given before those words does not know them)
             if halted():
                 break
@@ -825,9 +852,15 @@ class Pilot:
                     if step.get("do") == "put_back":
                         there = ": its earlier text is there again" + ("" if r.note == "undone" else ", though its look may differ")
                     if not (landed and more):      # (landed: it worked, only what it may have opened is waited for)
-                        changed = self.display.settle(before, pid, 0.25 if more else 0.4 if landed else 0.8, 0.6 if more else 2.0, halted, self._stays(step, now)) or landed
+                        start = 0.25 if more else 0.4 if landed or step.get("do") == "scroll" else 0.8            # (what scrolls does so at once)
+                        changed = self.display.settle(before, pid, start, 0.6 if more else 2.0, halted, self._stays(step, now)) or landed
                     after = self.display.sample(pid)
-                    if step.get("do") == "scroll" and step.get("at") and not self.display.scrolled(before, after, step["at"]):
+                    if step.get("do") == "scroll" and not step.get("at") and not self.display.differ(before, after) and not halted():
+                        wheel = session.hands.wheel(session.front, str(step.get("way") or "down").lower())
+                        if wheel is not None and perform(session, wheel).ok:     # the page did not take the keys, but the wheel perhaps
+                            self.display.settle(before, pid, start, 2.0, halted)
+                            after = self.display.sample(pid)
+                    if step.get("do") == "scroll" and not (self.display.scrolled(before, after, step["at"]) if step.get("at") else self.display.differ(before, after)):
                         changed, came = False, STAYED
                     elif step.get("do") in CLICK_STEPS and changed:
                         came = CHANGED if self.display.differ(before, after) else ": only something small changed on the screen"
@@ -889,14 +922,18 @@ class Pilot:
                            "plan": last.plan if last else [], **({"that_was_all": True} if whole else {})}, ensure_ascii=False)
 
     def _think(self, said: str, session, shot, name, complete, done: list, last: Thought, since=(),
-               prior=None, hear: bool = False, whole: bool = False) -> Thought:
-        """prior: the picture before the last steps. hear, whole: as in _reason."""
+               prior=None, hear: bool = False, whole: bool = False, overtaken=None) -> Thought:
+        """prior: the picture before the last steps. hear, whole: as in _reason. overtaken: as in _unless_stopped."""
         controls = self._in_sight(self.controls, shot)
         user = self._question(said, shot, self.menus, self.controls, session.story, session.also, done, last, since, session.wrote, whole)
         self.turns += 1
         t = time.perf_counter()
         try:
-            text = self._thinking(session, _unless_stopped, session, complete, think(hear), user, (prior.jpeg, shot.jpeg) if prior else shot.jpeg)
+            text = self._thinking(session, _unless_stopped, session, complete, think(hear), user, (prior.jpeg, shot.jpeg) if prior else shot.jpeg,
+                                  overtaken=overtaken)
+        except Overtaken:
+            session.log("overtaken", turn=self.turns, ms=round((time.perf_counter() - t) * 1000, 1))
+            raise
         except ModelError as e:
             raise Trouble(name, _sentence(str(e))) from None
         if session.stopped:
