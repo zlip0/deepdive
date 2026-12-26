@@ -104,6 +104,10 @@ talk that asks for nothing.
 - "for_you": all else. With the other two, leave everything else out.
 `that_was_all`: no more words came, so it is not "unfinished". When it asks you to do something but not with what, ask; else it is \
 "not_for_you"."""
+QUICK = """
+
+This is a first, quick look, and these steps are done at once. Leave "text" out of a "type" step: you are asked for it later. Put \
+"careful": true in every step that sends, deletes or buys something, or that can't be taken back."""
 FOR_YOU, HALF, NOT_FOR_YOU = "for_you", "unfinished", "not_for_you"
 
 QUOTED = re.compile(r"(?<!\w)['\"\u2018\u201c]([^'\"\u2018\u2019\u201c\u201d]{2,40})['\"\u2019\u201d](?!\w)")
@@ -170,6 +174,10 @@ class Trouble(RuntimeError):
     def __init__(self, who: str, message: str):
         super().__init__(message)
         self.who = who
+
+
+class Unread(Trouble):
+    """There was an answer, but not one that can be read."""
 
 
 class Circles(RuntimeError):
@@ -304,9 +312,9 @@ def app_like(said: str, apps: list[dict]) -> dict | None:
 
 # ------------------------------------------------------------------ the reasoning model
 
-def think(hear: bool = False) -> str:
-    """The instructions. hear: it also has to tell whether that was said to DeepDive, and all of it."""
-    return THINK + (HEAR if hear else "")
+def think(hear: bool = False, quick: bool = False) -> str:
+    """The instructions. hear: it also has to tell whether that was said to DeepDive, and all of it. quick: it answers without thinking."""
+    return THINK + (HEAR if hear else "") + (QUICK if quick else "")
 
 
 def _label(step: dict) -> dict:
@@ -332,7 +340,7 @@ def read_thought(text: str, who: str = "Reasoning") -> Thought:
         d = json.loads(text[text.index("{"): text.rindex("}") + 1])
         assert isinstance(d, dict)
     except (ValueError, AssertionError, AttributeError):
-        raise Trouble(who, "Its answer could not be read.") from None
+        raise Unread(who, "Its answer could not be read.") from None
 
     def lines(v, most):
         v = [v] if isinstance(v, str) else v if isinstance(v, list) else []
@@ -381,7 +389,7 @@ def _unless_stopped(session, complete, *question, overtaken=None) -> str:
 
 class Pilot:
     def __init__(self, display, reasoner, apps=lambda: [], clock=time.monotonic, handoff=None):
-        """display: fastcu.live.picture.Display. reasoner() -> (name, complete(system, user, image) -> text), or Trouble.
+        """display: fastcu.live.picture.Display. reasoner() -> (name, complete(system, user, image, quick) -> text), or Trouble.
         apps() -> the installed apps. handoff: fastcu.agent.Handoff, to open the connection early and for the log."""
         self.display, self.reasoner, self.apps, self.clock = display, reasoner, apps, clock
         self.controls: list = []                   # the buttons and fields in the window in front, as last read
@@ -463,7 +471,7 @@ class Pilot:
         if old is not None:
             old.off = True
         g = session.guess = Guess(said)
-        ops, was, story = session.hands.ops, self.menus, list(session.story)
+        ops, was, story, quick = session.hands.ops, self.menus, list(session.story), self._quick(session)
 
         def run():
             try:
@@ -473,7 +481,7 @@ class Pilot:
                 else:
                     g.view = self._see(ops, before.menus if before is not None else was)
                 v = g.view
-                question = (think(True), self._question(said, v.shot, v.menus, v.controls, story, also=also), v.shot.jpeg)
+                question = (think(True, quick), self._question(said, v.shot, v.menus, v.controls, story, also=also), v.shot.jpeg, quick)
                 g.seen.set()
                 g.off = g.off or session.stopped
                 if not g.off:
@@ -620,7 +628,7 @@ class Pilot:
         self.doubted = self.table = self.typing = self.pressed = self.lost = None
         mode, n, first = "show" if session.dry_run else "act", [0, 0], None          # steps taken, questions to the model
         if hear:
-            first = self._think(said, session, shot, name, early.answers(complete) if early else complete, session.did, Thought(), hear=True, whole=whole)
+            first = self._first(said, session, shot, name, early.answers(complete) if early else complete, n, hear=True, whole=whole)
             if session.stopped:
                 return STOPPED
             if first.heard == NOT_FOR_YOU:
@@ -710,7 +718,9 @@ class Pilot:
             given, first, new, warmed = first, None, new and bool(first), False
             n[1] += 1
             try:
-                th = last = given or self._think(said, session, shot, name, complete, done, last, list(map(heard.both, since)), prior, overtaken=overtaken)
+                known = list(map(heard.both, since))
+                th = last = given or (self._first(said, session, shot, name, complete, n, since=known, overtaken=overtaken) if n[1] == 1 else
+                                      self._think(said, session, shot, name, complete, done, last, known, prior, overtaken=overtaken))
             except Overtaken:
                 if not halted():
                     put_off = True
@@ -921,16 +931,42 @@ class Pilot:
                            **({"said_since": list(since)} if since else {}), "done": list(done) or ["nothing yet"],
                            "plan": last.plan if last else [], **({"that_was_all": True} if whole else {})}, ensure_ascii=False)
 
+    def _quick(self, session) -> bool:
+        """Is the first question about a request asked without thinking? (Show me shows the whole answer, so it may take its time.)"""
+        return getattr(self.handoff, "thinks", False) and not session.dry_run
+
+    def _first(self, said: str, session, shot, name, complete, n, **more) -> Thought:
+        """The answer to the first question about a request: without thinking, so that something happens soon. What types, sends, deletes
+        or buys is never done on such an answer. The steps before it are, and then it is asked again, with thinking. So it is at once when the
+        answer is that there is nothing to do, or that it can't be done: "it is open already" was wrong."""
+        if self._quick(session):
+            try:
+                th = self._think(said, session, shot, name, complete, session.did, Thought(), quick=True, **more)
+                k = hold_from(th.steps)
+                if not th.steps and not th.ask and th.heard not in (HALF, NOT_FOR_YOU) and not session.stopped:
+                    k = 0
+            except Unread:
+                k = 0
+            if k is None:
+                return th
+            session.log("held", nth=k)
+            if k:
+                th.plan = [" ".join(str(s[w]) for w in ("do", "into", "what", "name", "keys") if s.get(w)) for s in th.steps[k:]] + th.plan
+                th.steps, th.finished = th.steps[:k], False
+                return th
+            n[1] += 1
+        return self._think(said, session, shot, name, complete, session.did, Thought(), **more)
+
     def _think(self, said: str, session, shot, name, complete, done: list, last: Thought, since=(),
-               prior=None, hear: bool = False, whole: bool = False, overtaken=None) -> Thought:
-        """prior: the picture before the last steps. hear, whole: as in _reason. overtaken: as in _unless_stopped."""
+               prior=None, hear: bool = False, whole: bool = False, overtaken=None, quick: bool = False) -> Thought:
+        """prior: the picture before the last steps. hear, whole: as in _reason. overtaken: as in _unless_stopped. quick: as in _first."""
         controls = self._in_sight(self.controls, shot)
         user = self._question(said, shot, self.menus, self.controls, session.story, session.also, done, last, since, session.wrote, whole)
         self.turns += 1
         t = time.perf_counter()
         try:
-            text = self._thinking(session, _unless_stopped, session, complete, think(hear), user, (prior.jpeg, shot.jpeg) if prior else shot.jpeg,
-                                  overtaken=overtaken)
+            text = self._thinking(session, _unless_stopped, session, complete, think(hear, quick), user, (prior.jpeg, shot.jpeg) if prior else shot.jpeg,
+                                  quick, overtaken=overtaken)
         except Overtaken:
             session.log("overtaken", turn=self.turns, ms=round((time.perf_counter() - t) * 1000, 1))
             raise
@@ -942,7 +978,7 @@ class Pilot:
         th.steps = [self._picked(s, controls, shot) for s in th.steps]
         ms = round((time.perf_counter() - t) * 1000, 1)
         session.log("reason", who=name, turn=self.turns, plan=th.plan, steps=th.steps, finished=th.finished, now=th.now, say=th.say, ask=th.ask, did=th.did,
-                    later=th.later, **({"heard": th.heard} if hear else {}), ms=ms, commands=len(self.menus.commands), controls=len(controls), used=getattr(self.handoff, "used", None), pictures=2 if prior else 1, picture={"kb": len(shot.jpeg) // 1024, "ms": shot.ms})
+                    later=th.later, **({"heard": th.heard} if hear else {}), **({"quick": True} if quick else {}), ms=ms, commands=len(self.menus.commands), controls=len(controls), used=getattr(self.handoff, "used", None), pictures=2 if prior else 1, picture={"kb": len(shot.jpeg) // 1024, "ms": shot.ms, "side": max(shot.size)})
         session.out(f"  [{name}] {json.dumps(th.steps, ensure_ascii=False)[:300]} ({ms:.0f} ms)" + (" finished" if th.finished else ""))
         return th
 
@@ -1462,7 +1498,7 @@ class Apps:
 
 
 def reasoner_of(handoff):
-    """() -> (name, complete(system, user, image)) of the reasoning model chosen in Settings, or Trouble."""
+    """() -> (name, complete(system, user, image, quick)) of the reasoning model chosen in Settings, or Trouble."""
     def get():
         ok, why = handoff.available()
         if not ok:
@@ -1611,6 +1647,14 @@ def combo(step: dict) -> str:
 def changes(step: dict) -> bool:
     """Does this step select all, delete, cut or paste?"""
     return deletes(step) or step.get("do") == "press" and (combo(step) in CHANGES or "delete" in combo(step))
+
+
+def hold_from(steps: list) -> int | None:
+    """The first of these steps that needs an answer with thinking; None when there is none. Selecting what it changes is part of it."""
+    k = next((i for i, s in enumerate(steps) if s.get("do") == "type" or s.get("careful") is True), None)
+    while k and (steps[k - 1].get("do") in ("double_click", "triple_click") or changes(steps[k - 1])):
+        k -= 1
+    return k
 
 
 def deletes(step: dict) -> bool:

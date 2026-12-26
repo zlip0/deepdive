@@ -78,6 +78,8 @@ class Run:
     def __init__(self, mac, thoughts=(), dry=False, engine=False, key=True, **settings):
         self.mac, self.thoughts = mac, list(thoughts)
         self.thought, self.seen, self.out = [], [], []
+        self.how = []                              # of each question: was it asked without thinking?
+        self.quick, self.again = None, []          # that question; its answers with thinking, when they are other ones
         self.display = Display()
         values = {k: d for k, (d, *_) in ST.SCHEMA.items()} | {k.replace("__", "."): v for k, v in settings.items()}
         self.handoff = Handoff(values, env={"AI_GATEWAY_API_KEY": "sk-0123456789abcdef0123"} if key else {},
@@ -110,7 +112,14 @@ class Run:
             self.s.on_event(self.s.deferred.pop(0))
         return self
 
-    def model(self, system, user, image=None):
+    def model(self, system, user, image=None, quick=False):
+        if not quick and self.quick == user:       # the same once more, with thinking: it stays with its answer
+            self.quick = None
+            if not self.again:
+                return self.answered if isinstance(self.answered, str) else json.dumps(self.placed(self.answered))
+            self.thoughts.insert(0, self.again.pop(0))
+        self.quick = user if quick else None
+        self.how.append(quick)
         self.thought.append(("", system, user, image))
         again = not self.thoughts and json.loads(user)["done"][-1] == S.DOUBT         # "are you sure?": it stays with its answer
         r = self.answered if again else self.thoughts.pop(0)
@@ -426,7 +435,7 @@ def test_a_task_types_presses_and_reports_what_did_not_work(mac):
                                                {"do": "press", "keys": "Enter"}]},
         {"steps": [{"do": "click", "what": "a search box", "at": None}, into("it", "never typed")]},
         {"steps": [{"do": "dance"}]},
-        {"finished": True}]).say("open wikipedia and find something")
+        {"finished": True}], handoff__thinking="off").say("open wikipedia and find something")
     assert r.keys[0] == (37, macos.FLAGS["cmd"]) and (36, 0) in r.keys
     done = json.loads(r.thought[-1][2])["done"]
     assert done[:3] == ["press cmd+l", "type into the address bar: wikipedia.org", "press Enter"]
@@ -770,7 +779,7 @@ def test_a_field_that_was_clicked_can_be_changed_at_once(mac):
     d = Draft(mac, "body")
     d.went |= {"subject": "hello", "body": "Hi"}
     steps = [*DELETE[:2], into("the subject line", "test", replace=True)]
-    r = Run(mac, [{"steps": steps}, {"finished": True}])
+    r = Run(mac, [{"steps": steps}, {"finished": True}], handoff__thinking="off")
     r.answer = "yes"
     r.say("change the subject to test")
     assert d.went == {"subject": "test", "body": "Hi"} and r.ends() == ["done"] and len(r.thought) == 2
@@ -990,7 +999,7 @@ def test_what_follows_a_click_in_a_text_goes_to_the_end_of_the_line_never_into_a
     end = macos.parse_combo("cmd-right")
     n = 2 if step["do"] == "type" else 1
     r = Run(mac,
-            [{"steps": [{"do": "click", "what": "the end of the line", "at": at(BODY)}, dict(step)]}, {"finished": True}]).say("go on below")
+            [{"steps": [{"do": "click", "what": "the end of the line", "at": at(BODY)}, dict(step)]}, {"finished": True}], handoff__thinking="off").say("go on below")
     assert (end in r.keys) is moves and (not moves or r.keys[0] == end)
     mac.events.clear()
     r = Run(mac, [{"steps": [dict(step)]}, {"finished": True}]).say("go on")
@@ -1153,7 +1162,7 @@ def test_the_picture_is_the_display_in_use_without_deepdives_own_windows():
     shot = d.take(42)
     assert q.asked == [((1440.0, 0.0, 1440.0, 900.0), [2, 3])] and shot.frame == (1440.0, 0.0, 1440.0, 900.0)
     from PIL import Image
-    assert Image.open(io.BytesIO(shot.jpeg)).size == (1568, 980)
+    assert Image.open(io.BytesIO(shot.jpeg)).size == shot.size == (1280, 800)
     a, b = np.zeros((300, 480, 3), np.int16), np.zeros((300, 480, 3), np.int16)
     b[:6, 0] = 200                                                                 # a caret-sized change is none
     assert not d.differ(a, b)
@@ -1219,7 +1228,7 @@ def press(what="the Go button", **kw):
 def test_a_simple_command_is_one_question(mac):
     r = on_button(mac, {"heard": "for_you", "steps": [{"do": "press", "keys": "cmd-t"}], "finished": True}).say("open a new tab")
     assert r.keys == [macos.parse_combo("cmd-t")] and len(r.thought) == 1 and r.ends() == ["done"] and r.said() == []
-    assert r.thought[0][1] == S.think(True) and r.thought[0][3] == SHOT.jpeg
+    assert r.thought[0][1] == S.think(True, True) and r.how == [True] and r.thought[0][3] == SHOT.jpeg
     assert told(r) == {"asked": "open a new tab", "done": ["nothing yet"], "plan": []}
 
 
@@ -1383,6 +1392,111 @@ def test_an_answer_to_a_guess_counts_once():
     g.done.set()
     ask = g.answers(lambda *q: "asked")
     assert ask("i", "u", b"p") == "early" and ask("i", "u", b"p") == "asked"
+
+
+# -- the first question about a request is asked without thinking
+
+GO = {"do": "press", "keys": "down"}
+
+
+def test_only_the_first_answer_to_each_request_comes_without_thinking(mac):
+    r = on_button(mac, {"heard": "for_you", "steps": [GO]}, {"steps": [GO]}, {"finished": True}).say("go down twice")
+    assert r.how == [True, False, False] and [S.QUICK in t[1] for t in r.thought] == r.how and r.ends() == ["done"]
+    r.thoughts = [{"heard": "for_you", "steps": [GO], "finished": True}, {"steps": [GO], "finished": True}]
+    r.say("and down again")
+    r.s.on_event(WordEvent(TYPED, "once more"))                             # the same for what is typed
+    assert r.how[3:] == [True, True] and r.ends() == ["done"] * 3
+
+
+def test_a_text_is_never_typed_from_the_quick_answer_but_the_steps_before_it_are_done(mac):
+    d = Draft(mac)
+    quick = {"heard": "for_you", "plan": ["Say it is done"], "steps": [{"do": "click", "what": "the subject"}, into("the subject", "wrong")], "finished": True}
+    r = Run(mac, [quick, lambda: (d.went.copy() == {"subject": "", "body": ""} or pytest.fail("typed"), {"steps": [into("the subject", "right")], "finished": True})[1]])
+    r.say("put right in the subject")
+    assert d.went == {"subject": "right", "body": ""} and r.how == [True, False] and r.ends() == ["done"]
+    assert told(r)["done"][0].startswith("click the subject") and told(r)["plan"] == ["type the subject", "Say it is done"]
+
+
+@pytest.mark.parametrize("spoken", [True, False])
+@pytest.mark.parametrize("steps", [[into("the subject", "wrong")], [{"do": "press", "keys": "up", "careful": True}],
+                                   [{"do": "press", "keys": "cmd-a"}, into("the subject", "wrong")]])
+def test_when_that_comes_first_it_is_asked_again_with_thinking_and_nothing_was_done(mac, steps, spoken):
+    d = Draft(mac, "subject")
+    r = logged(Run(mac, [{"heard": "for_you", "steps": steps, "finished": True}]))
+    r.again = [lambda: (mac.events == [] or pytest.fail("done already"), {"heard": "for_you", "steps": [into("the subject", "right")], "finished": True})[1]]
+    r.say("do it") if spoken else r.s.on_event(WordEvent(TYPED, "do it"))
+    assert d.went == {"subject": "right", "body": ""} and r.how == [True, False] and r.ends() == ["done"] and r.display.taken == 1
+    assert r.thought[0][2] == r.thought[1][2] and S.QUICK not in r.thought[1][1]
+    assert [(e.get("quick", False)) for e in r.log if e["event"] == "reason"] == [True, False] and [e["nth"] for e in r.log if e["event"] == "held"] == [0]
+
+
+@pytest.mark.parametrize("spoken", [True, False])
+@pytest.mark.parametrize("quick", [{"finished": True, "say": "It is open already."}, {"finished": False, "say": "That can't be done."}, {}])
+def test_a_quick_nothing_to_do_is_asked_again_with_thinking(mac, quick, spoken):
+    """The quick answer was that it is open already, and it was hidden (26 December)."""
+    r = logged(on_button(mac, {"heard": "for_you", **quick}))
+    r.again = [DOWN]
+    r.say("show the list on the left") if spoken else r.s.on_event(WordEvent(TYPED, "show the list on the left"))
+    assert r.how == [True, False] and r.keys == [macos.parse_combo("down")] and r.said() == [] and r.ends() == ["done"]
+    assert r.thought[0][2] == r.thought[1][2] and r.display.taken == 1
+    r = on_button(mac, {"heard": "for_you", **quick})                       # it stays with it: that is told, once
+    r.again = [{"heard": "for_you", "finished": True, "say": "It is open already."}]
+    r.say("show the list on the left")
+    assert r.how == [True, False] and r.said() == [("answer", "It is open already.", "")]
+
+
+def test_a_quick_question_or_words_not_meant_for_it_are_not_asked_again(mac):
+    for quick in ({"heard": "not_for_you"}, {"heard": "for_you", "ask": "Which one?"}):
+        r = on_button(mac, quick)
+        r.again = [DOWN]
+        r.speak("the second") if quick.get("ask") else None
+        r.thoughts += [{"finished": True}]
+        r.say("open it")
+        assert r.how[0] is True and len(r.again) == 1, quick
+    r = on_button(mac, {"heard": "unfinished"}, DOWN)
+    r.again = [DOWN]
+    r.say("open the")
+    assert r.how[0] is True and len(r.again) == 1
+
+
+def test_a_step_marked_careful_waits_for_the_answer_with_thinking(mac):
+    r = on_button(mac, {"heard": "for_you", "steps": [GO, {"do": "press", "keys": "up", "careful": True}], "finished": True}, {"finished": True, "say": "Shall I?"})
+    r.say("send it")
+    assert r.keys == [macos.parse_combo("down")] and r.how == [True, False]
+
+
+def test_a_quick_answer_that_can_not_be_read_is_asked_again(mac):
+    r = on_button(mac, "{", )
+    r.again = [DOWN]
+    r.say("press the down arrow")
+    assert r.how == [True, False] and r.keys == [macos.parse_combo("down")] and r.said() == []
+
+
+def test_with_thinking_off_or_only_showing_nothing_is_asked_quickly(mac):
+    steps = {"heard": "for_you", "steps": [GO, into("the subject", "x")], "finished": True}
+    for r in (Run(mac, [steps], handoff__thinking="off"), Run(mac, [steps], dry=True)):
+        Draft(mac)
+        r.say("fill it in")
+        assert r.how == [False] and r.thought[0][1] == S.think(True)
+
+
+def test_an_early_answer_is_a_quick_one_and_types_nothing(mac):
+    d = Draft(mac, "subject")
+    r = logged(Run(mac, [{"heard": "for_you", "steps": [into("the subject", "wrong")], "finished": True}]))
+    r.again = [{"heard": "for_you", "steps": [into("the subject", "right")], "finished": True}]
+    pause(r, "put right in the subject")
+    assert r.s.guess.done.wait(5) and r.how == [True] and S.QUICK in r.thought[0][1]
+    r.s.on_event(WordEvent(END))
+    assert guesses(r) == [(True, True)] and r.how == [True, False] and d.went["subject"] == "right" and r.ends() == ["done"]
+
+
+def test_a_stop_during_the_quick_look_asks_nothing_more(mac):
+    r = Run(mac, [], engine=True)
+    r.engine.inbox = r.s.events = r.events
+    r.thoughts = [lambda: (r.engine.stop("stop listening"), {"heard": "for_you", "steps": [into("the subject", "x")], "finished": True})[1]]
+    r.say("fill it in")
+    time.sleep(0.1)
+    assert r.how == [True] and mac.events == []
 
 
 def test_nothing_is_sent_ahead_when_each_request_is_asked_about_or_there_is_no_key(mac):
@@ -1593,14 +1707,14 @@ def test_a_table_that_takes_text_is_asked_about_once(mac):
 def test_text_without_a_place_goes_where_the_step_before_put_the_keyboard(mac):
     """Cmd-L or a click, and then a text without "at": twice that took another look (25 December)."""
     d = Draft(mac, "body")
-    r = Run(mac, [{"steps": [{"do": "click", "what": "the subject"}, into("the subject", "test", at=None)], "finished": True}]).say("put subject as test")
+    r = Run(mac, [{"steps": [{"do": "click", "what": "the subject"}, into("the subject", "test", at=None)], "finished": True}], handoff__thinking="off").say("put subject as test")
     assert d.went == {"subject": "test", "body": ""} and len(r.clicks) == 1 and len(r.thought) == 1 and r.ends() == ["done"]
     d = Draft(mac)
-    r = Run(mac, [{"steps": [{"do": "click", "what": "the subject"}, into("the message text", "Hi", at=None)], "finished": True}, {"finished": True}]).say("write hi")
+    r = Run(mac, [{"steps": [{"do": "click", "what": "the subject"}, into("the message text", "Hi", at=None)], "finished": True}, {"finished": True}], handoff__thinking="off").say("write hi")
     assert len(r.thought) == 2 and told(r)["done"][1].endswith(S.NO_PLACE)       # another name than what was clicked: never taken for right
     d = Draft(mac, "subject")                                                # it had the keyboard before Cmd-L already
     r = Run(mac, [{"steps": [{"do": "press", "keys": "cmd+l"}, into("the address bar", "x.org", at=None), {"do": "press", "keys": "return"}], "finished": True},
-                  {"finished": True}]).say("open x")
+                  {"finished": True}], handoff__thinking="off").say("open x")
     assert d.went["subject"] == "x.org\n" and r.clicks == [] and len(r.thought) == 2        # by keys: it has to check which field that was
     assert told(r)["done"][1].endswith(S.NO_PLACE)
 
@@ -1608,10 +1722,10 @@ def test_text_without_a_place_goes_where_the_step_before_put_the_keyboard(mac):
 def test_text_without_a_place_is_not_typed_when_no_step_put_the_keyboard_there(mac):
     for before in (into("the subject", "a"), {"do": "press", "keys": "return"}, {"do": "click", "what": "x", "at": at(TITLE)}, {"do": "press", "keys": "cmd-v"}):
         d = Draft(mac, "subject")
-        r = Run(mac, [{"steps": [before, into("the body", "never typed", at=None)]}, {"finished": True, "say": "x"}]).say("write it")
+        r = Run(mac, [{"steps": [before, into("the body", "never typed", at=None)]}, {"finished": True, "say": "x"}], handoff__thinking="off").say("write it")
         assert "never typed" not in str(d.went) and "did not say where" in told(r)["done"][1], before
     d = Draft(mac, "subject")
-    r = Run(mac, [{"steps": [into("the body", "never typed", at=None)]}, {"finished": True, "say": "x"}]).say("write it")
+    r = Run(mac, [{"steps": [into("the body", "never typed", at=None)]}, {"finished": True, "say": "x"}], handoff__thinking="off").say("write it")
     assert d.went == {"subject": "", "body": ""} and "did not say where" in told(r)["done"][0]
 
 
@@ -1678,7 +1792,7 @@ def test_a_whole_run_from_text_to_the_key_press(mac, monkeypatch, tmp_path):
     K.store().set(K.VERCEL_KEY, "v" * 40)
     monkeypatch.setattr("sys.stdin", io.StringIO("open a new tab\n"))
     assert cli.main(["--execute", "--trace-dir", str(tmp_path / "t")]) == 0
-    assert len(sent) == 1 and sent[0]["reasoning"] == {"effort": "low"} and [e["key"] for e in mac.events if e.get("down")] == [17]
+    assert len(sent) == 1 and sent[0]["reasoning"] == {"effort": "none"} and [e["key"] for e in mac.events if e.get("down")] == [17]
 
 
 def test_nothing_starts_without_accessibility(mac, capsys):

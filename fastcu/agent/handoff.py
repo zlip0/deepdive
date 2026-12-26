@@ -64,6 +64,10 @@ class Handoff:
         if self.available()[0]:
             self._client().warm()
 
-    def complete(self, system: str, user: str, image=None) -> str:
+    @property
+    def thinks(self) -> bool:
+        return self.values.get("handoff.thinking", OFF) != OFF
+
+    def complete(self, system: str, user: str, image=None, quick: bool = False) -> str:
         """The model's answer, or ModelError. As Client.complete."""
-        return self._client().complete(system, user, image)
+        return self._client().complete(system, user, image, quick)

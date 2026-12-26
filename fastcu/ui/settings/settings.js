@@ -129,7 +129,7 @@
     var v = S.settings, online = v["handoff.mode"] === "online", p = v["handoff.provider"];
     var rows = row("Provider", online ? esc(provider(p).note) : "DeepDive can't do anything or talk back while this is off.", (online ? account(p) : "") +
       pick("provider", [["off", "Off"]].concat(S.providers.map(function (x) { return [x.id, x.name]; })), online ? p : "off", "Provider"));
-    if (online) rows += row("Thinking", "Off is the fastest. More thinking makes every step take longer.",
+    if (online) rows += row("Thinking", "Off is the fastest. More thinking makes every step after the first take longer.",
       pick("handoff.thinking", [["off", "Off"], ["low", "Low"], ["high", "High"], ["max", "Max"]], v["handoff.thinking"], "Thinking"));
     return [online ? provider(p).model : "Looking, acting and replying", "Works out what to do from what's on your screen, and talks to you.", '<div class="group">' + rows + '</div>',
       !online ? "" : "Each time you pause while DeepDive listens, even briefly before you go on talking, and again at each step, this goes to " + provider(p).to +

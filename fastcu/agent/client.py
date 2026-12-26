@@ -52,34 +52,35 @@ class Client:
         """What is this provider's own in a request."""
         raise NotImplementedError
 
-    def body(self, system: str, user: str, image=None) -> dict:
+    def body(self, system: str, user: str, image, thinking: str) -> dict:
         """The fixed instructions come first: a beginning that was seen before is reused."""
-        off = self.thinking == OFF
+        off = thinking == OFF
         content = user if image is None else [{"type": "text", "text": p} if isinstance(p, str) else
                                               {"type": "image_url", "image_url": {"url": data_url(p)}} for p in parts(user, image)]
         return {"model": self.MODEL, "stream": False, **({} if self.plain else {"response_format": {"type": "json_object"}}),
-                **self.options("none" if off else self.thinking, self.MOST if off else self.MOST_THINKING),
+                **self.options("none" if off else thinking, self.MOST if off else self.MOST_THINKING),
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
 
-    def complete(self, system: str, user: str, image=None) -> str:
-        """The answer's text. image: a picture, or two: (before the last steps, now)."""
-        seconds = self.TIMEOUT_S if self.thinking == OFF else self.TIMEOUT_THINKING_S
+    def complete(self, system: str, user: str, image=None, quick: bool = False) -> str:
+        """The answer's text. image: a picture, or two: (before the last steps, now). quick: without thinking, whatever is set."""
+        thinking = OFF if quick else self.thinking
         try:
-            out, which = self.ask(self.body(system, user, image), seconds)
+            out, which = self.ask(self.body(system, user, image, thinking), thinking)
         except ModelError as e:
             if e.code != 400 or self.plain:
                 raise
             self.plain = True
-            out, which = self.ask(self.body(system, user, image), seconds)
-        self.used = self.usage(out) | ({"asked_twice": f"answer {which} came first"} if which else {})
+            out, which = self.ask(self.body(system, user, image, thinking), thinking)
+        self.used = self.usage(out, thinking) | ({"asked_twice": f"answer {which} came first"} if which else {})
         try:
             return str(out["choices"][0]["message"].get("content") or "").strip()
         except (KeyError, IndexError, TypeError, AttributeError):
             raise ModelError(f"{self.NAME}'s answer could not be read") from None
 
-    def ask(self, body: dict, seconds: float) -> tuple[dict, int]:
+    def ask(self, body: dict, thinking: str) -> tuple[dict, int]:
         """(the answer, which of the two requests it came from; 0 when one was enough)"""
-        if self.thinking not in QUICK:
+        seconds = self.TIMEOUT_S if thinking == OFF else self.TIMEOUT_THINKING_S
+        if thinking not in QUICK:
             return self.send("POST", "/chat/completions", body, seconds), 0
         came: queue.Queue = queue.Queue()
 
@@ -104,14 +105,14 @@ class Client:
             raise error
         return out, which
 
-    def usage(self, out: dict) -> dict:
+    def usage(self, out: dict, thinking: str) -> dict:
         """Tokens: sent, of them seen before; answered, of them thinking."""
         def at(*path):
             v = out.get("usage")
             for k in path:
                 v = v.get(k) if isinstance(v, dict) else None
             return v
-        return {"model": self.MODEL, "thinking": self.thinking, "sent": at("prompt_tokens"), "seen": at("prompt_tokens_details", "cached_tokens"),
+        return {"model": self.MODEL, "thinking": thinking, "sent": at("prompt_tokens"), "seen": at("prompt_tokens_details", "cached_tokens"),
                 "answered": at("completion_tokens"), "thought": at("completion_tokens_details", "reasoning_tokens")}
 
     def warm(self) -> None:

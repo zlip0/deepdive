@@ -69,7 +69,7 @@ def test_what_vercel_is_sent():
     got = net.sent[1][2]["messages"][1]["content"]
     assert [p["type"] for p in got] == ["text", "text", "image_url", "text", "image_url"] and "before" in got[1]["text"] and "now" in got[3]["text"]
     assert "image/png" in got[2]["image_url"]["url"] and "image/jpeg" in got[4]["image_url"]["url"]
-    assert vercel(GOOD)[0].body("s", "u")["reasoning"] == {"effort": "none"}
+    assert vercel(GOOD)[0].body("s", "u", None, "off")["reasoning"] == {"effort": "none"}
 
 
 @pytest.mark.parametrize("make,answer,why", [
@@ -116,6 +116,15 @@ def test_a_provider_that_takes_no_json_setting_is_asked_without_it_from_then_on(
         c.complete("s", "u")
 
 
+@pytest.mark.parametrize("level", ["low", "high"])
+def test_a_quick_question_is_asked_without_thinking_and_only_that_one(level):
+    c, net = vercel(GOOD, GOOD, thinking=level)
+    c.complete("s", "u", JPEG, True)
+    assert c.used["thinking"] == "off" and net.sent[0][2]["reasoning"] == {"effort": "none"} and net.sent[0][2]["max_tokens"] == 1500
+    c.complete("s", "u", JPEG)
+    assert c.used["thinking"] == level and net.sent[1][2]["reasoning"] == {"effort": level} and net.sent[1][2]["max_tokens"] == 8000
+
+
 def test_checking_a_key_asks_something_that_needs_one():
     c, net = vercel((200, {"balance": "4.50", "total_used": "0"}))
     assert c.check() is None and net.sent[0][:3] == ("GET", "/v1/credits", None)
@@ -132,7 +141,7 @@ def test_whether_the_model_can_be_used():
         def __init__(self, provider, env, thinking):
             made.append((provider, thinking))
 
-        def complete(self, system, user, image):
+        def complete(self, system, user, image, quick):
             return made[-1][0]
     values = {k: d for k, (d, *_) in ST.SCHEMA.items()}
     env = {"AI_GATEWAY_API_KEY": KEY}

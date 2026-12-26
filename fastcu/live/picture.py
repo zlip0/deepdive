@@ -10,8 +10,9 @@ import os
 import time
 from dataclasses import dataclass
 
-MIN_SIDE, QUALITY = 280, 70
-SCREEN_SIDE = 1568        # pixels on the longer side: text stays readable, and a larger picture takes longer
+MIN_SIDE, QUALITY = 280, 80
+SCREEN_SIDE = 1280        # pixels on the longer side: a third fewer tokens than 1568, and text of 11 points is read as well
+                          # (with BICUBIC and this quality; at 1120 it is not. Measured on 26 December 2026)
 STEP_PX = 3               # the screen is compared at every 3rd pixel
 SMALL = 16                # more points than this differ: something small happened, such as a typed word or a tick in a box
                           # (a word of 7 letters: 35, a box: 20; a caret: 6, the clock's next minute: at most 14)
@@ -36,7 +37,7 @@ def encode(px, max_side: int = SCREEN_SIDE, quality: int = QUALITY) -> tuple[byt
     im = Image.frombuffer("RGB", (w, h), px.tobytes(), "raw", "BGRX", 0, 1)
     k = max_side / max(w, h)
     if k < 1:
-        im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.Resampling.BILINEAR, reducing_gap=2.0)
+        im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.Resampling.BICUBIC)
     if min(im.size) < MIN_SIDE:
         return None
     out = io.BytesIO()
