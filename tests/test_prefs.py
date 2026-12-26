@@ -99,8 +99,8 @@ def test_the_window_has_three_tabs_and_no_key_in_its_state(prefs, monkeypatch):
     monkeypatch.setattr(P, "test_connection", lambda account, key, v: (True, "Connected."))
     s = prefs.state()
     assert P.PANES == ("models", "accounts") and s["pane"] == "models" and s["version"] == "test"
-    assert [p["id"] for p in s["providers"]] == ["vercel"] and all(p["model"] and p["note"] for p in s["providers"])
-    assert set(s["keys"]) == {"vercel", "elevenlabs"}
+    assert [p["id"] for p in s["providers"]] == ["vercel", "fireworks"] and all(p["model"] and p["note"] and p["to"] for p in s["providers"])
+    assert set(s["keys"]) == {"vercel", "fireworks", "elevenlabs"}
     prefs.command({"cmd": "save_key", "account": "vercel", "value": "  " + OAI + "  "})
     s = prefs.pushed[-1]
     assert OAI not in json.dumps(prefs.pushed)
@@ -124,6 +124,14 @@ def test_what_is_chosen_reaches_the_running_app(prefs):
     assert not prefs.handoff.on and values(prefs)["handoff.provider"] == "vercel"
     prefs.command({"cmd": "provider", "provider": "vercel"})
     assert prefs.handoff.on and prefs.handoff.name() == "Vercel"
+    prefs.command({"cmd": "provider", "provider": "fireworks"})          # it has a key of its own, and keeps the thinking level
+    assert prefs.handoff.name() == "Fireworks" and "Add your Fireworks key" in prefs.handoff.available()[1]
+    prefs.command({"cmd": "set", "key": "handoff.thinking", "value": "max"})
+    assert (values(prefs)["handoff.provider"], values(prefs)["handoff.thinking"]) == ("fireworks", "max")
+    prefs.store.set(K.FIREWORKS_KEY, DS_KEY)
+    assert prefs.handoff.available()[0]
+    prefs.command({"cmd": "provider", "provider": "vercel"})
+    assert prefs.handoff.available()[0] and prefs.handoff.name() == "Vercel"
     for key, value in (("handoff.ask_first", True), ("handoff.thinking", "high")):
         prefs.command({"cmd": "set", "key": key, "value": value})
         assert prefs.handoff.values[key] == values(prefs)[key] == value

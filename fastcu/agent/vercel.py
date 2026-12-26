@@ -26,5 +26,18 @@ class VercelClient(Client):
         if empty:
             raise ModelError(NO_CREDIT)
 
+    def usage(self, out: dict, thinking: str) -> dict:
+        """Also what Vercel tells of the way (docs: observability-and-spend/response-metadata), for the log: its host, how long that
+        took by Vercel's clock, and how long after the question left this Mac it began (as exact as the two clocks agree)."""
+        used = super().usage(out, thinking)
+        try:
+            tries = [t for m in out["choices"][0]["message"]["provider_metadata"]["gateway"]["routing"]["modelAttempts"] for t in m["providerAttempts"]]
+            last = tries[-1]
+            used |= {"host": str(last["provider"]), "host_tries": len(tries), "host_ms": round(last["endTime"] - last["startTime"], 1)}
+            used["to_host_ms"] = round(last["startTime"] - 1000 * out["_timing"]["sent_at"], 1)
+        except (KeyError, IndexError, TypeError, AttributeError):
+            pass                                     # it tells less, or nothing: the answer counts all the same
+        return used
+
     def options(self, effort: str, most: int) -> dict:
         return {"max_tokens": most, "reasoning": {"effort": effort}, "providerOptions": {"gateway": {"zeroDataRetention": True}}}

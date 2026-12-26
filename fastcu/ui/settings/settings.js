@@ -150,6 +150,7 @@
   // ------------------------------------------------------------------ Accounts
   var ACCOUNTS = [
     { id: "vercel", name: "Vercel", icon: "models", desc: "DeepSeek through the AI Gateway. Needs paid AI Gateway credit.", env: "AI_GATEWAY_API_KEY", ph: "Paste your key" },
+    { id: "fireworks", name: "Fireworks", icon: "models", desc: "The same DeepSeek, asked directly. Needs Fireworks credit.", env: "FIREWORKS_API_KEY", ph: "Paste your key" },
     { id: "elevenlabs", name: "ElevenLabs", icon: "mic", desc: "For Scribe, which turns your voice into words.", env: "ELEVENLABS_API_KEY", ph: "Paste your key" }
   ];
 
@@ -178,7 +179,7 @@
   function accounts() {
     var by = {}; ACCOUNTS.forEach(function (a) { by[a.id] = a; });
     return '<h1 class="pane-title">Accounts</h1><p class="pane-lede">Keys stay in your Mac\'s Keychain, never in the settings file.</p>' +
-      section("Looking, acting and replying", '<div class="group">' + keyAccount(by.vercel) + '</div>') +
+      section("Looking, acting and replying", '<div class="group">' + keyAccount(by.vercel) + keyAccount(by.fireworks) + '</div>', { note: "One is enough. Only the one chosen under Models is asked." }) +
       section("Speech to text", '<div class="group">' + keyAccount(by.elevenlabs) + '</div>');
   }
 

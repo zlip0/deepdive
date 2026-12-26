@@ -458,7 +458,7 @@ class Listener:
 
     def _pause(self) -> list[Heard]:
         """The words so far, once; again when they are read otherwise while the silence goes on."""
-        if self.silent == self.pause_steps and self.hyp and hasattr(self.rec, "pause"):
+        if not self.asked and self.hyp and hasattr(self.rec, "pause"):      # (no draft yet, or asked a moment ago: at the next block)
             self.asked = self.rec.pause()        # the drafts are often not right to the end: its final words come sooner so
         said = " ".join(w for w, _ in self.hyp)
         if not said or said == self.told or self.pauses >= PAUSES:

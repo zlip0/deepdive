@@ -2,7 +2,7 @@
 
     [handoff]                  # the reasoning model: DeepSeek V4.1 Flash
     mode = "online"            # "local": off
-    provider = "vercel"
+    provider = "vercel"        # or "fireworks": the same model, asked directly
     thinking = "low"           # off (the fastest) | low | high | max
     ask_first = false          # ask before each request goes to it
     max_steps = 20
@@ -27,8 +27,8 @@ from dataclasses import dataclass, field
 
 ENV_PATH = "FASTCU_SETTINGS"
 LOCAL, ONLINE = "local", "online"
-VERCEL = "vercel"
-PROVIDERS = (VERCEL,)
+VERCEL, FIREWORKS = "vercel", "fireworks"
+PROVIDERS = (VERCEL, FIREWORKS)
 OFF = "off"
 THINKING = (OFF, "low", "high", "max")
 SCRIBE_MODEL = "scribe_v3_live"

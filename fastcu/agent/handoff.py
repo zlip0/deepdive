@@ -4,11 +4,12 @@ from __future__ import annotations
 import os
 
 from .. import keychain as K
-from ..settings import OFF, ONLINE, VERCEL, Settings
+from ..settings import FIREWORKS, OFF, ONLINE, VERCEL, Settings
+from .fireworks import FireworksClient
 from .vercel import VercelClient
 
-CLIENTS = {VERCEL: VercelClient}
-KEYS = {VERCEL: K.VERCEL_KEY}
+CLIENTS = {VERCEL: VercelClient, FIREWORKS: FireworksClient}
+KEYS = {VERCEL: K.VERCEL_KEY, FIREWORKS: K.FIREWORKS_KEY}
 
 
 def make_client(provider: str, env=None, thinking: str = OFF):

@@ -1,4 +1,4 @@
-"""The reasoning models (fastcu.agent): what is sent to Vercel, how its answers and refusals are read, and
+"""The reasoning models (fastcu.agent): what is sent to Vercel or Fireworks, how its answers and refusals are read, and
 whether it can be used. The connection is a fake."""
 import json
 import threading
@@ -8,6 +8,8 @@ import pytest
 from fastcu import settings as ST
 from fastcu.agent import Handoff, ModelError
 from fastcu.agent import client as C
+from fastcu.agent import handoff as HO
+from fastcu.agent.fireworks import FireworksClient
 from fastcu.agent.vercel import VercelClient
 
 KEY = "sk-proj-0123456789abcdef0123"
@@ -54,6 +56,26 @@ def vercel(*answers, key=KEY, **kw):
     return VercelClient(lambda: key, connect=net, **kw), net
 
 
+def fireworks(*answers, key=KEY, **kw):
+    net = Net(*answers)
+    return FireworksClient(lambda: key, connect=net, **kw), net
+
+
+def test_fireworks_is_sent_the_same_question_in_its_own_words():
+    f, net = fireworks(GOOD, GOOD, thinking="low")
+    v, vnet = vercel(GOOD, GOOD, thinking="low")
+    for c in (f, v):
+        assert c.complete("s", "u", JPEG) == '{"finished": true}'
+        c.complete("s", "u", JPEG, quick=True)
+    (method, path, body, heads), quick = net.sent[0], net.sent[1][2]
+    assert (net.opened, method, path) == (["api.fireworks.ai"], "POST", "/inference/v1/chat/completions")
+    assert heads["Authorization"] == f"Bearer {KEY}" and heads["x-session-affinity"]
+    own = {"model": "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast", "max_tokens": 8000, "reasoning_effort": "low", "perf_metrics_in_response": True}
+    of_vercel = ("model", "max_tokens", "reasoning", "providerOptions")
+    assert body == {**{k: x for k, x in vnet.sent[0][2].items() if k not in of_vercel}, **own}
+    assert (quick["reasoning_effort"], quick["max_tokens"]) == ("none", 1500)
+
+
 def test_what_vercel_is_sent():
     host, path, model = "ai-gateway.vercel.sh", "/v1/chat/completions", "deepseek/deepseek-v4.1-flash-1214-ultrafast"
     own = {"max_tokens": 8000, "providerOptions": {"gateway": {"zeroDataRetention": True}}}
@@ -76,6 +98,8 @@ def test_what_vercel_is_sent():
     (vercel, (401, {"error": {"message": KEY}}), "Vercel key was refused"), (vercel, (402, {}), "no paid AI Gateway credit"),
     (vercel, (403, {}), "no paid AI Gateway credit"), (vercel, (429, {}), "rate limiting"), (vercel, (418, b"<html>"), "Vercel answered 418"),
     (vercel, (200, {"choices": []}), "could not be read"), (vercel, (200, b"<html>"), "could not be read"),
+    (fireworks, (401, {"error": KEY}), "Fireworks key was refused"), (fireworks, (402, {}), "no credit left"), (fireworks, (412, {}), "no credit left"),
+    (fireworks, (404, {}), "not for this account"), (fireworks, (429, {}), "rate limiting"), (fireworks, (418, b"<html>"), "Fireworks answered 418"),
     (vercel, TimeoutError(), "did not answer in time"), (vercel, ConnectionRefusedError(), "no connection to Vercel")])
 def test_a_provider_says_no(make, answer, why):
     with pytest.raises(ModelError, match=why) as e:
@@ -153,6 +177,10 @@ def test_whether_the_model_can_be_used():
                   "model": "deepseek/deepseek-v4.1-flash-1214-ultrafast"}
     env["AI_GATEWAY_API_KEY"] = KEY
     assert h.available()[0] and h.complete("s", "u") == h.complete("s", "u") == "vercel" and made == [("vercel", "low"), ("vercel", "high")]
+    st = h.reconfigure({"handoff.provider": "fireworks"})                    # each has its own key; the other's is never used for it
+    assert (st["available"], st["why"], st["name"]) == (False, "Add your Fireworks key in Settings > Accounts.", "Fireworks")
+    env["FIREWORKS_API_KEY"] = KEY
+    assert h.available()[0] and h.complete("s", "u") == "fireworks" and made[-1] == ("fireworks", "high")
     h.reconfigure({"handoff.mode": "local"})
     assert not h.on and "It is off" in h.available()[1]
 
@@ -202,3 +230,109 @@ def test_an_early_no_or_a_lot_of_thinking_is_not_asked_twice(monkeypatch):
     assert len(net.sent) == 1
     c, net = vercel(lambda: (threading.Event().wait(0.2), GOOD)[1], GOOD, thinking="high")
     assert c.complete("s", "u") and len(net.sent) == 1
+
+
+def test_the_second_look_at_a_picture_begins_as_the_first_did():
+    base = "You operate a Mac."
+    hear = "\n\nThis time your answer starts with heard."
+    quick = "\n\nThis is a first, quick look."
+    full = json.dumps({"commands": ["File: New"], "controls": [["Send #1", "button", 100, 200]], "asked": "click send", "done": ["nothing yet"], "plan": []})
+    c, net = vercel(GOOD, GOOD, thinking="low")
+    c.complete(base + hear + quick, full, JPEG, quick=True)
+    c.complete(base + hear, full, JPEG, quick=False)
+    bodies = [b for _, _, b, _ in net.sent]
+    heads = [h for _, _, _, h in net.sent]
+    first, second = (b["messages"][1]["content"] for b in bodies)
+    assert bodies[0]["messages"][0] == bodies[1]["messages"][0] == {"role": "system", "content": base}
+    assert first[:2] == second[:2] and [p["type"] for p in first] == ["text", "image_url", "text"]
+    assert "click send" not in first[0]["text"] and "click send" in first[2]["text"] and "click send" in second[2]["text"]
+    assert first[2]["text"].endswith(hear + quick) and second[2]["text"].endswith(hear)
+    assert len({h["x-session-affinity"] for h in heads}) == 1 and heads[0]["x-session-affinity"]
+
+
+def test_streaming_sse_assembles_content_usage_and_ttft():
+    import io
+
+    chunks = [
+        b'data: {"choices":[{"delta":{"reasoning":"think"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"{\\"finished\\": "}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"true}"}}]}\n\n',
+        b'data: {"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":900},"completion_tokens_details":{"reasoning_tokens":10}}}\n\n',
+        b'data: [DONE]\n\n',
+    ]
+    opened, closed = [], []
+
+    def make_conn(host, timeout):
+        opened.append(host)
+
+        class SSEConn:
+            sock = None
+
+            def request(self, method, path, data, headers):
+                self.body = json.loads(data)
+
+            def getresponse(self):
+                buf = io.BytesIO(b"".join(chunks))
+
+                class Resp:
+                    status = 200
+                    def getheader(self, k): return "text/event-stream; charset=utf-8" if k.lower() == "content-type" else None
+                    def readline(self): return buf.readline()
+                    def read(self): return buf.read()
+                    def isclosed(self): return True
+                return Resp()
+
+            def close(self):
+                closed.append(1)
+        return SSEConn()
+
+    c = VercelClient(lambda: KEY, thinking="low", connect=make_conn)
+    assert c.complete("s", "u") == '{"finished": true}'
+    assert c.used["sent"] == 1000 and c.used["seen"] == 900 and c.used["answered"] == 50 and c.used["thought"] == 10
+    assert isinstance(c.used["ttft_ms"], float) and isinstance(c.used["content_ms"], float)
+    assert len(opened) == 1 and closed == [] and len(c.idle) == 1
+
+
+def test_what_vercel_tells_of_the_way_is_logged_and_never_needed():
+    import io
+
+    def told(about, sent_at=1000.0):
+        lines = [{"choices": [{"delta": {"content": "{}"}}]}, {"choices": [{"delta": {"provider_metadata": about}, "finish_reason": "stop"}]}, {"choices": [], "usage": {}}]
+        out, _ = C._read_sse(io.BytesIO(b"".join(b"data: " + json.dumps(x).encode() + b"\n\n" for x in lines) + b"data: [DONE]\n\n"), 0.0, sent_at, "Vercel")
+        assert out["choices"][0]["message"]["content"] == "{}"
+        return {k: v for k, v in vercel()[0].usage(out, "low").items() if "host" in k}
+
+    def way(*tries):
+        return {"gateway": {"routing": {"modelAttempts": [{"providerAttempts": list(tries)}]}}}
+    one = {"provider": "fireworks", "startTime": 1_000_080, "endTime": 1_000_780}
+    assert told(way(one)) == {"host": "fireworks", "host_tries": 1, "host_ms": 700, "to_host_ms": 80}
+    assert told(way({"provider": "other", "startTime": 1_000_010, "endTime": 1_000_080}, one))["host_tries"] == 2
+    for odd in (None, "x", {}, {"gateway": None}, way(), way({"provider": "fireworks"}), way({**one, "endTime": None})):
+        assert told(odd) == {}
+
+
+def test_each_provider_gets_its_own_key_and_no_other():
+    env = {"AI_GATEWAY_API_KEY": "v" * 30, "FIREWORKS_API_KEY": "f" * 30}
+    assert [HO.make_client(p, env).key_fn() for p in ST.PROVIDERS] == ["v" * 30, "f" * 30]
+    assert set(HO.CLIENTS) == set(HO.KEYS) == set(ST.PROVIDERS)
+
+
+def test_fireworks_key_is_checked_with_a_free_question():
+    c, net = fireworks((200, {"data": []}))
+    assert c.check() is None and net.sent[0][:3] == ("GET", "/inference/v1/models", None)
+    with pytest.raises(ModelError, match="key was refused"):
+        fireworks((401, {}))[0].check()
+
+
+def test_what_fireworks_tells_of_its_time_is_logged_and_never_needed():
+    import io
+
+    def told(perf):
+        lines = [{"choices": [{"delta": {"content": "{}"}}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 7}, "perf_metrics": perf}]
+        out, _ = C._read_sse(io.BytesIO(b"".join(b"data: " + json.dumps(x).encode() + b"\n\n" for x in lines) + b"data: [DONE]\n\n"), 0.0, 1000.0, "Fireworks")
+        used = fireworks()[0].usage(out, "low")
+        assert out["choices"][0]["message"]["content"] == "{}" and used["sent"] == 7
+        return {k: v for k, v in used.items() if "host" in k}
+    assert told({"server-processing-time": 0.4321, "server-time-to-first-token": "0.3"}) == {"host": "fireworks", "host_ms": 432.1, "host_first_ms": 300.0}
+    for odd in (None, "x", [], {}, {"server-processing-time": None}, {"server-processing-time": "soon"}):
+        assert told(odd) == {}

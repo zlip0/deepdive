@@ -17,7 +17,8 @@ import threading
 SERVICE = "DeepDive"
 ELEVENLABS_KEY = "elevenlabs-api-key"      # Scribe
 VERCEL_KEY = "vercel-api-key"              # DeepSeek
-ENV = {ELEVENLABS_KEY: "ELEVENLABS_API_KEY", VERCEL_KEY: "AI_GATEWAY_API_KEY"}
+FIREWORKS_KEY = "fireworks-api-key"        # the same, asked directly
+ENV = {ELEVENLABS_KEY: "ELEVENLABS_API_KEY", VERCEL_KEY: "AI_GATEWAY_API_KEY", FIREWORKS_KEY: "FIREWORKS_API_KEY"}
 NAMES = tuple(ENV)
 SECURITY = "/usr/bin/security"
 NOT_FOUND = 44                         # security's exit status for "the specified item could not be found"

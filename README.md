@@ -25,7 +25,7 @@ your voice ──► Scribe ──► DeepSeek ───────────
 | Job | Model | What it is sent |
 |---|---|---|
 | Hearing | Scribe v3 Live (ElevenLabs) | the audio while you are speaking |
-| Looking, deciding, talking back | DeepSeek V4.1 Flash Ultrafast (through Vercel, which has Fireworks run it) | a picture of the display and the one before its last steps, the names of the commands in the menus of the app in front, the names and places of the buttons and fields in its window (never what a field holds), the steps so far, and all that was heard or typed since listening or text mode began, also talk that wasn't meant for it, with what it did and said (also the text it typed); forgotten when listening stops or you click Stop |
+| Looking, deciding, talking back | DeepSeek V4.1 Flash Ultrafast (through Vercel, which has Fireworks run it, or straight from Fireworks: you choose in Settings) | a picture of the display and the one before its last steps, the names of the commands in the menus of the app in front, the names and places of the buttons and fields in its window (never what a field holds), the steps so far, and all that was heard or typed since listening or text mode began, also talk that wasn't meant for it, with what it did and said (also the text it typed); forgotten when listening stops or you click Stop |
 
 - It looks again after its steps, unless it is certain that they were all it took and the screen changed.
 - It picks a button or field from that list by its name and number when it is there, and points at the picture for all else.
@@ -37,7 +37,7 @@ The question to DeepSeek already goes out at a short pause (0.24 s), before it i
 go on talking, or the words are read differently in the end, it is not used and the question is asked again. So a picture of the display can be sent in
 the middle of a sentence, up to three times in one. Not when DeepDive is set to ask before each request.
 
-Both are in the cloud. Nothing else is sent: no lists of apps, page text, links, file names, browser tabs or window titles (what is on the screen is in the picture). There is no fallback: when a
+Both are in the cloud. With each question to DeepSeek goes a random number, a new one each time DeepDive starts or its settings change, so that the host finds what it has seen a moment before. Nothing else is sent: no lists of apps, page text, links, file names, browser tabs or window titles (what is on the screen is in the picture). There is no fallback: when a
 model can't be used, DeepDive says so and does nothing.
 
 **What stays on your Mac:** DeepDive.app keeps a log of each session in `~/Library/Application Support/DeepDive/live_traces/`: what was heard or typed,
@@ -47,7 +47,7 @@ when DeepDive next starts. You can delete them any time.
 ## Install
 
 Download the DMG from [Releases](https://github.com/zlip0/deepdive/releases). It needs macOS 14 or later on Apple Silicon. Then add your own API keys for
-**ElevenLabs** (hearing) and **Vercel** (DeepSeek) in **Settings › Accounts**; they are kept in your Keychain, and what you use is billed by those two.
+**ElevenLabs** (hearing) and either **Vercel** or **Fireworks** (DeepSeek) in **Settings › Accounts**; they are kept in your Keychain, and what you use is billed by them.
 
 ### Opening it the first time
 
@@ -92,7 +92,7 @@ Listening is switched on and off in the menu. **Stop Listening** ends everything
 | | |
 |---|---|
 | `fastcu/live/` | hearing (`scribe`, `voice`, `speech`), looking (`picture`), deciding (`sight`), acting (`hands`, `macos`), your own text (`texts`), the loop (`session`) |
-| `fastcu/agent/` | DeepSeek, through Vercel |
+| `fastcu/agent/` | DeepSeek, through Vercel or Fireworks |
 | `fastcu/ui/` | the orb, the text box, the bubble, the confirmation card, Settings |
 | `fastcu/mac/` | the focused field, the windows, the menu commands and the installed apps |
 | `deepdive/` | the app: start, permissions |

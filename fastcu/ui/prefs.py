@@ -24,10 +24,12 @@ KEY_NAMES = {**REASONING_KEYS, ELEVENLABS: K.ELEVENLABS_KEY}
 # the one model of each: what is said about it in Settings
 MODELS = {
     ST.VERCEL: {"model": "DeepSeek V4.1 Flash Ultrafast", "note": "Its host, Fireworks, says it keeps nothing.", "to": "Vercel and Fireworks"},
+    ST.FIREWORKS: {"model": "DeepSeek V4.1 Flash Ultrafast", "note": "The same model, without Vercel in between. Fireworks says it stores nothing.", "to": "Fireworks"},
 }
 OPEN_TARGETS = {
     "elevenlabs-keys": "https://elevenlabs.io/app/developers/api-keys",
     "vercel-keys": "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys",
+    "fireworks-keys": "https://app.fireworks.ai/settings/users/api-keys",
 }
 
 

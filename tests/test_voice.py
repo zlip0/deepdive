@@ -155,6 +155,28 @@ def test_a_short_pause_tells_the_words_so_far_once_and_again_when_they_change():
     assert len([h for h in run_listener(words, np.concatenate([tone(0.4), quiet(2.0)]), eos_ms=1600, pause_ms=80)[0] if h.kind == PAUSE]) == V.PAUSES
 
 
+@pytest.mark.parametrize("script, says, asked_after", [
+    (["open:0.9"], [True], [3]),                                # at the pause, and not again
+    ([""] * 8 + ["open:0.9"], [True], [4]),                     # no draft yet at the pause: as soon as there is one
+    (["open:0.9"], [False, False, True], [3, 4, 5]),            # it could not be asked then: at the next block
+    (["open:0.9"], [False] * 9, [3, 4, 5]),                     # never: the end asks, as before
+])
+def test_the_final_words_are_asked_for_as_soon_as_they_can_be_in_a_pause(script, says, asked_after):
+    class Rec(FakeRec):
+        def pause(self):
+            asked.append(li.silent)
+            return says[len(asked) - 1]
+
+        def finish(self, asked=False):
+            ends.append(asked)
+            return super().finish()
+    asked, ends = [], []
+    li = V.Listener(Rec(hyps(*script)), eos_ms=500, pause_ms=240, preroll_ms=0, vad=lambda b: bool(np.abs(b).max() > 0.01))
+    for b in [np.full(STEP, 0.3, np.float32)] * 5 + [np.zeros(STEP, np.float32)] * 8:
+        li.push(b)
+    assert asked == asked_after and ends == [any(says[:len(asked)])]
+
+
 def test_eos_ms_changes_when_the_end_comes_and_a_short_pause_does_not_split():
     rec = FakeRec(hyps("open:0.9", "open:0.9 notes:0.9"))
     audio = np.concatenate([tone(0.5), quiet(0.3), tone(0.5), quiet(1.5)])

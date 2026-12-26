@@ -8,13 +8,18 @@ import base64
 import http.client
 import json
 import queue
+import socket
 import ssl
 import threading
+import time
+import uuid
 
 from ..settings import OFF
 
 AGAIN_S = 3.0             # no answer by then: ask once more
 QUICK = (OFF, "low")      # with more thinking than this an answer may well take longer
+STATIC_KEYS = ("commands", "earlier", "controls")   # of a question: the same when it is asked again about the same screen
+ADDENDUM = "\n\nThis "    # so begin the instructions for one question only (HEAR, QUICK): they go last
 
 
 class ModelError(RuntimeError):
@@ -43,6 +48,7 @@ class Client:
         self.used: dict = {}                         # what the last answer took, for the log
         self.idle: list = []                         # open connections not in use
         self.lock = threading.Lock()
+        self.session_id = uuid.uuid4().hex           # a random number: the host sends all with the same one to where its cache is
 
     def check(self) -> None:
         """Is the key good? A free request; ModelError when not."""
@@ -53,13 +59,15 @@ class Client:
         raise NotImplementedError
 
     def body(self, system: str, user: str, image, thinking: str) -> dict:
-        """The fixed instructions come first: a beginning that was seen before is reused."""
+        """The fixed instructions and the screen come first, what was said last: a beginning that was seen before is reused, also
+        when the same picture is asked about again."""
         off = thinking == OFF
-        content = user if image is None else [{"type": "text", "text": p} if isinstance(p, str) else
-                                              {"type": "image_url", "image_url": {"url": data_url(p)}} for p in parts(user, image)]
-        return {"model": self.MODEL, "stream": False, **({} if self.plain else {"response_format": {"type": "json_object"}}),
+        base_sys, extra_sys = _split_system(system)
+        content = _user_content(user, image, extra_sys)
+        return {"model": self.MODEL, "stream": True,
+                **({} if self.plain else {"response_format": {"type": "json_object"}, "stream_options": {"include_usage": True}}),
                 **self.options("none" if off else thinking, self.MOST if off else self.MOST_THINKING),
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+                "messages": [{"role": "system", "content": base_sys}, {"role": "user", "content": content}]}
 
     def complete(self, system: str, user: str, image=None, quick: bool = False) -> str:
         """The answer's text. image: a picture, or two: (before the last steps, now). quick: without thinking, whatever is set."""
@@ -112,8 +120,15 @@ class Client:
             for k in path:
                 v = v.get(k) if isinstance(v, dict) else None
             return v
-        return {"model": self.MODEL, "thinking": thinking, "sent": at("prompt_tokens"), "seen": at("prompt_tokens_details", "cached_tokens"),
-                "answered": at("completion_tokens"), "thought": at("completion_tokens_details", "reasoning_tokens")}
+        u = {"model": self.MODEL, "thinking": thinking, "sent": at("prompt_tokens"), "seen": at("prompt_tokens_details", "cached_tokens"),
+             "answered": at("completion_tokens"), "thought": at("completion_tokens_details", "reasoning_tokens")}
+        timing = out.get("_timing")
+        if isinstance(timing, dict):
+            if timing.get("ttft_ms") is not None:
+                u["ttft_ms"] = timing["ttft_ms"]
+            if timing.get("content_ms") is not None:
+                u["content_ms"] = timing["content_ms"]
+        return u
 
     def warm(self) -> None:
         """Open a connection while the person is still speaking. Nothing is sent."""
@@ -125,6 +140,7 @@ class Client:
             try:
                 conn = self.connect(self.HOST, 5.0)
                 conn.connect()
+                _nodelay(conn)
             except (OSError, http.client.HTTPException):
                 return                               # the request itself will say what is wrong
             with self.lock:
@@ -135,8 +151,10 @@ class Client:
         key = self.key_fn()
         if not key:
             raise ModelError(f"no {self.NAME} API key")
-        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "DeepDive"}
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "DeepDive",
+                   "x-session-affinity": self.session_id}
         data = None if body is None else json.dumps(body).encode()
+        got, status, reusable = None, 0, True
         while True:
             with self.lock:
                 conn = self.idle.pop() if self.idle else None
@@ -146,10 +164,26 @@ class Client:
                 conn.timeout = timeout
                 if getattr(conn, "sock", None) is not None:
                     conn.sock.settimeout(timeout)
+                    _nodelay(conn)
+                t0, sent_at = time.perf_counter(), time.time()
                 conn.request(method, self.PREFIX + path, data, headers)
+                _nodelay(conn)
                 r = conn.getresponse()
-                raw, status = r.read(), r.status
+                status = r.status
+                ctype = (r.getheader("content-type") or "").lower() if hasattr(r, "getheader") else ""
+                if status == 200 and "text/event-stream" in ctype and hasattr(r, "readline"):
+                    got, reusable = _read_sse(r, t0, sent_at, self.NAME)
+                else:
+                    raw = r.read()
+                    try:
+                        got = json.loads(raw)
+                    except ValueError:
+                        got = None
                 break
+            except ModelError:
+                if conn is not None:
+                    conn.close()
+                raise
             except TimeoutError:
                 if conn is not None:
                     conn.close()
@@ -159,18 +193,117 @@ class Client:
                     conn.close()
                 if not reused:                       # else it was closed while idle: once more on another connection
                     raise ModelError(f"no connection to {self.NAME} ({type(e).__name__})") from None
-        try:
-            got = json.loads(raw)
-        except ValueError:
-            got = None
         if status != 200:
             conn.close()
             raise ModelError(self.WHY.get(status, f"{self.NAME} answered {status}"), status)
-        with self.lock:
-            self.idle.append(conn)
+        if reusable:
+            with self.lock:
+                self.idle.append(conn)
+        else:
+            conn.close()
         if not isinstance(got, dict):
             raise ModelError(f"{self.NAME}'s answer could not be read")
         return got
+
+
+def _nodelay(conn) -> None:
+    sock = getattr(conn, "sock", None)
+    if sock is not None and hasattr(sock, "setsockopt"):
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
+
+def _read_sse(r, t0: float, sent_at: float, name: str) -> tuple[dict, bool]:
+    """Read an OpenAI-style SSE stream -> (Chat Completions dict with _timing, connection reusable)."""
+    parts, usage, about, perf, ttft_ms, content_ms = [], None, None, None, None, None
+    while True:
+        line = r.readline()
+        if not line:
+            break
+        s = line.decode("utf-8", errors="replace").strip()
+        if not s.startswith("data:"):
+            continue
+        payload = s[5:].strip()
+        if payload == "[DONE]":
+            r.read()                                 # drain trailing chunked terminator so keep-alive stays clean
+            break
+        try:
+            chunk = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(chunk, dict):
+            continue
+        if chunk.get("error"):
+            raise ModelError(f"{name}'s answer could not be read")
+        if isinstance(chunk.get("usage"), dict):
+            usage = chunk["usage"]
+        perf = chunk.get("perf_metrics") or perf
+        choices = chunk.get("choices")
+        if isinstance(choices, list) and choices:
+            delta = choices[0].get("delta") or {}
+            about = delta.get("provider_metadata") or about      # (comes with the last of them)
+            text = delta.get("content") or ""
+            reason = delta.get("reasoning") or delta.get("reasoning_content") or ""
+            if (text or reason) and ttft_ms is None:
+                ttft_ms = round((time.perf_counter() - t0) * 1000, 1)
+            if text:
+                if content_ms is None:
+                    content_ms = round((time.perf_counter() - t0) * 1000, 1)
+                parts.append(text)
+    out: dict = {"choices": [{"message": {"content": "".join(parts), "provider_metadata": about}}],
+                 "_timing": {"ttft_ms": ttft_ms, "content_ms": content_ms, "sent_at": sent_at}}
+    if usage is not None:
+        out["usage"] = usage
+    if perf is not None:
+        out["perf_metrics"] = perf
+    reusable = bool(r.isclosed()) if hasattr(r, "isclosed") else True
+    return out, reusable
+
+
+def _split_system(system: str) -> tuple[str, str]:
+    """(the instructions that are always the same, those for this question only)"""
+    i = system.find(ADDENDUM)
+    return (system[:i], system[i:]) if i != -1 else (system, "")
+
+
+def _split_user(user: str) -> tuple[str, str] | None:
+    """DeepDive's own question (JSON with "asked") -> (what is about the screen, what is about the request); None for another one."""
+    if not isinstance(user, str) or not user.startswith("{"):
+        return None
+    try:
+        d = json.loads(user)
+    except ValueError:
+        return None
+    if not isinstance(d, dict) or "asked" not in d:
+        return None
+    static = {k: d[k] for k in STATIC_KEYS if k in d}
+    dynamic = {k: v for k, v in d.items() if k not in STATIC_KEYS}
+    return json.dumps(static, ensure_ascii=False) if static else "", json.dumps(dynamic, ensure_ascii=False)
+
+
+def _user_content(user: str, image, extra_sys: str):
+    """The question with its pictures: the screen first, then what was said, then the instructions for this question only."""
+    split = _split_user(user) if image is not None else None
+    if split is not None:
+        static_text, dynamic_text = split
+        tail = dynamic_text + extra_sys
+        head = [{"type": "text", "text": static_text}] if static_text else []
+        if isinstance(image, bytes):
+            return head + [{"type": "image_url", "image_url": {"url": data_url(image)}}, {"type": "text", "text": tail}]
+        before, now = image
+        return head + [
+            {"type": "text", "text": "The screen before your last steps:"},
+            {"type": "image_url", "image_url": {"url": data_url(before)}},
+            {"type": "text", "text": "The screen now. What is different is what those steps did:"},
+            {"type": "image_url", "image_url": {"url": data_url(now)}},
+            {"type": "text", "text": tail}]
+    text = user + extra_sys
+    if image is None:
+        return text
+    return [{"type": "text", "text": p} if isinstance(p, str) else
+            {"type": "image_url", "image_url": {"url": data_url(p)}} for p in parts(text, image)]
 
 
 def parts(user: str, image) -> list:

@@ -6,7 +6,7 @@
   python -m fastcu.live --voice-file x.wav --execute      a recording instead of the microphone
 
 Keys are entered in the interface (Settings > Accounts) or come from the environment: AI_GATEWAY_API_KEY (Vercel, for
-DeepSeek) and ELEVENLABS_API_KEY (Scribe, for voice).
+DeepSeek) or FIREWORKS_API_KEY (the same, asked directly) and ELEVENLABS_API_KEY (Scribe, for voice).
 """
 from __future__ import annotations
 

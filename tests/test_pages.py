@@ -166,9 +166,16 @@ CHECKS = {
         "var a = [[].map.call(s.options, function (o) { return o.value; }).join(), s.value, t.value];"
         "s.value = 'off'; s.dispatchEvent(new Event('change', { bubbles: true }));"
         "t.value = 'high'; t.dispatchEvent(new Event('change', { bubbles: true })); return a.concat(cmds());",
-        ["off,vercel", "vercel", "low", {"cmd": "provider", "provider": "off"}, {"cmd": "set", "key": "handoff.thinking", "value": "high"}]),
+        ["off,vercel,fireworks", "vercel", "low", {"cmd": "provider", "provider": "off"}, {"cmd": "set", "key": "handoff.thinking", "value": "high"}]),
+    "Fireworks chosen, without its key and with it": (
+        "settings", state(("elevenlabs", "vercel"), **{"handoff.provider": "fireworks"}) + "var a = [$('.sidebar-foot').textContent, /Needs a Fireworks key/.test(app())];"
+        + state(("elevenlabs", "fireworks"), **{"handoff.provider": "fireworks"}) + "click('[data-sheet=reasoning]'); var n = $('.sheet-note').textContent;"
+        "return a.concat($('.sidebar-foot').textContent, /this goes to Fireworks:/.test(n), /Vercel/.test(n));",
+        ["No key yet: Fireworks", True, "Online: Scribe, Fireworks", True, False]),
     "one model does it all": (
         "settings", state() + "return [document.querySelectorAll('.job').length, document.querySelectorAll('[data-sheet]').length, /jev|typesafe|venice/i.test(app())];", [2, 2, False]),
+    "a row for each key": ("settings", state(pane="accounts") + "return [].map.call(document.querySelectorAll('[data-add]'), function (n) { return n.dataset.add; });",
+                           ["vercel", "fireworks", "elevenlabs"]),
     "saving a key": (
         "settings", state(pane="accounts") + "click('[data-add=vercel]'); var f = $('#key-vercel'); f.value = ' sk-typed ';"
         "f.dispatchEvent(new Event('input', { bubbles: true })); click('[data-save=vercel]'); return [f.type, cmds()];",
