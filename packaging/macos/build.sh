@@ -66,7 +66,8 @@ echo "../../../../app" > "$SITE/deepdive-app.pth"                  # Resources/a
 git -C "$REPO_ROOT" rev-parse HEAD > "$RES/app/BUILD-COMMIT" 2>/dev/null || echo unknown > "$RES/app/BUILD-COMMIT"
 
 step "Bytecode (the signed bundle is read-only, so it is compiled now)"
-"$PY" -m compileall -q -j 0 --invalidation-mode unchecked-hash "$RES/app" "$PYHOME/lib/python$PY_MM" >/dev/null || true
+# -s: without the folder on this Mac that the bundle is built in; -f: also what is compiled already
+"$PY" -m compileall -q -f -j 0 -s "$RES" --invalidation-mode unchecked-hash "$RES/app" "$PYHOME/lib/python$PY_MM" >/dev/null || true
 
 step "Launcher"
 clang -O2 -Wall -arch arm64 -mmacosx-version-min="$DEEPDIVE_MIN_MACOS" \
