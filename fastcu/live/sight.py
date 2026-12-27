@@ -515,6 +515,36 @@ class Pilot:
         return view.shot
 
     # -- before the person has finished for certain
+    def peek(self, session) -> None:
+        """Look at the screen now (screenshot, menus, controls) while Scribe commits its final words — zero model call yet."""
+        old = session.guess
+        if old is not None and not old.said and time.monotonic() - old.began <= VIEW_S:
+            return
+        if self.display is None or not self.display.allowed() or (getattr(session.handoff, "values", None) or {}).get("handoff.ask_first"):
+            return
+        try:
+            self.reasoner()
+        except Trouble:
+            return
+        if old is not None:
+            old.off = True
+        g = session.guess = Guess("")
+        ops, was = session.hands.ops, self.menus
+
+        def run():
+            try:
+                before = old.view if old is not None and old.seen.wait(M.FRESH_S + M.READ_S) else None
+                if before is not None and time.monotonic() - before.at <= VIEW_S:
+                    g.view = before
+                else:
+                    g.view = self._see(ops, before.menus if before is not None else was)
+            except Exception:                      # noqa: BLE001
+                pass
+            finally:
+                g.seen.set()
+                g.done.set()
+        threading.Thread(target=run, name="fastcu-peek", daemon=True).start()
+
     def guess(self, said: str, also: list, session) -> None:
         """Look and ask now, at a short pause, in case this is all of the command. Nothing is done with the answer until `run`."""
         old = session.guess
@@ -566,7 +596,8 @@ class Pilot:
         g.off, v, now = g.off or not fits, g.view, time.monotonic()
         there = v is not None and now - v.at <= (GUESS_S if fits else VIEW_S) and \
             (session.hands.ops.front() or {}).get("pid") == v.front.get("pid")
-        session.log("guess", fits=fits, used=fits and there, ahead=round(now - g.began, 3), seen=round(now - v.at, 3) if v else None)
+        if g.said:
+            session.log("guess", fits=fits, used=fits and there, ahead=round(now - g.began, 3), seen=round(now - v.at, 3) if v else None)
         if not there:
             g.off = True
             self.menus = v.menus if v is not None else self.menus             # (when they were read counts for the next time)
@@ -1086,7 +1117,7 @@ class Pilot:
         self.turns += 1
         t = time.perf_counter()
         try:
-            text = self._thinking(session, _unless_stopped, session, complete, think(hear, quick), user, (prior.jpeg, shot.jpeg) if prior else shot.jpeg,
+            text = self._thinking(session, _unless_stopped, session, complete, think(hear, quick), user, (prior.thumb(), shot.jpeg) if prior else shot.jpeg,
                                   quick, overtaken=overtaken)
         except Overtaken:
             session.log("overtaken", turn=self.turns, ms=round((time.perf_counter() - t) * 1000, 1))

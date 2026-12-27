@@ -412,6 +412,11 @@ class ScribeRecognizer:
             self._fail(why or ScribeError("the connection was closed"))
         return []
 
+    @property
+    def awaiting_early(self) -> bool:
+        """An early commit is in flight: wait for its final words before firing a guess on an interim draft."""
+        return bool(self.early and self.conn is not None and self.conn.awaiting)
+
     def pause(self) -> bool:
         """The person may have finished: ask for the final words of what was said so far now. More can still be said after it.
         True when `finish(asked=True)` has nothing left to ask for if nothing more is said."""

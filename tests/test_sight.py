@@ -2609,3 +2609,47 @@ def test_the_macs_own_window_commands_are_offered_and_no_title_of_a_window(mac):
     r = Run(mac, [{"steps": [{"do": "command", "name": "Window > Maximize"}], "finished": True}]).say("maximize the window")
     assert told(r)["commands"] == ["File: New", "Window: Zoom | Maximize"] and "ecret" not in str(r.thought)
     assert mac.performed == [("Fill", "AXPress")] and r.ends() == ["done"]
+
+
+def test_peek_captures_screen_ahead_without_calling_the_model_and_reuses_it(mac):
+    # Case 1: peek during Scribe commit, then EOS arrives before a second PAUSE -> reuses screenshot with 0 wasted model calls
+    r = logged(on_button(mac, DOWN))
+    r.say("press the down arrow", end=False)
+    r.s.on_event(WordEvent(PAUSE, ""))
+    assert r.s.guess is not None and r.s.guess.done.wait(5)
+    assert r.display.taken == 1 and len(r.thought) == 0
+    r.s.on_event(WordEvent(END))
+    assert r.display.taken == 1 and len(r.thought) == 1 and guesses(r) == [] and r.keys == [macos.parse_combo("down")]
+    # Case 2: peek during Scribe commit, then committed words arrive as PAUSE -> guess reuses peek's screenshot and fires once
+    mac.events.clear()
+    r2 = logged(on_button(mac, DOWN))
+    r2.say("press the down arrow", end=False)
+    r2.s.on_event(WordEvent(PAUSE, ""))
+    assert r2.s.guess is not None and r2.s.guess.done.wait(5)
+    r2.s.on_event(WordEvent(PAUSE, "press the down arrow"))
+    assert r2.s.guess is not None and r2.s.guess.done.wait(5)
+    r2.s.on_event(WordEvent(END))
+    assert r2.display.taken == 1 and len(r2.thought) == 1 and guesses(r2) == [(True, True)]
+
+
+def test_prior_picture_is_downscaled_for_multi_step_turns(mac):
+    from PIL import Image
+    rng = np.random.default_rng(7)
+    px = rng.integers(0, 256, (831, 1280, 4), dtype=np.uint8)
+    full_jpeg, size = PIC.encode(px)
+    assert size == (1280, 831)
+    pic = PIC.Picture(full_jpeg, size, SCREEN)
+    thumb = pic.thumb()
+    assert thumb is pic.thumb()                                           # cached
+    assert len(thumb) < len(full_jpeg)
+    assert Image.open(io.BytesIO(thumb)).size == (640, 416)
+    assert PIC.shrink(b"\xff\xd8fake") == b"\xff\xd8fake"                 # non-image test bytes pass through unchanged
+    r = Run(mac, [
+        {"plan": ["Step 1"], "steps": [{"do": "click", "what": "first"}]},
+        {"plan": [], "steps": [], "finished": True},
+    ])
+    r.display.take = lambda pid=None: pic
+    r.say("do two steps")
+    assert r.thought[0][3] == full_jpeg
+    assert r.thought[1][3] == (thumb, full_jpeg)
+

@@ -352,3 +352,19 @@ def test_a_key_saved_or_removed_in_settings_counts_at_once(tmp_path, made, monke
     assert s["keys"]["elevenlabs"]["saved"] and s["speech"]["on"] and s["tests"]["elevenlabs"]["ok"] and KEY not in json.dumps(s)
     pr.command({"cmd": "remove_key", "account": "elevenlabs"})
     assert not pr.state()["speech"]["on"]
+
+
+def test_pause_peeks_while_early_commit_is_in_flight_and_waits_for_final_words(made):
+    rec, srv, said, _ = made(mode="late")
+    srv.late = 0.08
+    words, told, end = early(rec, [LOUD] * 25 + [QUIET] * 8, pace=0.03)
+    assert words == "open a new tab please".split() and end == "end" and srv.commits == 1 and said == []
+    # Empty pause ("") triggers screen pre-capture while awaiting_early, followed by final committed words
+    assert "" in told and told[-1] == "open a new tab please" and all(t in ("", "open a new tab please") for t in told)
+
+
+def test_short_utterance_without_partials_does_not_commit_early(made):
+    rec, srv, said, _ = made(words="", mode="noop")
+    words, _, end = early(rec, [LOUD] * 6 + [QUIET] * 8, pace=0.02)
+    assert words == [] and said == [] and rec.refused == 0 and rec.quick and not rec.early and len(srv.requests) == 1
+

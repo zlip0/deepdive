@@ -298,7 +298,11 @@ class Session:
 
     def pause(self, text: str) -> None:
         """The person may have finished. The Pilot can ask now what it would ask then (text: this breath as it is read now); it
-        counts only when the command turns out to be just that."""
+        counts only when the command turns out to be just that. Empty `text`: Scribe's final words are on their way, so only look."""
+        if not text:
+            if not self.stop_held and hasattr(self.pilot, "peek"):
+                self.pilot.peek(self)
+            return
         keep, new = min(self.carried, len(self.words)), text.split()
         while not keep and new and filler(new[0]):
             new = new[1:]

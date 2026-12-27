@@ -250,7 +250,7 @@ class Recognizer(Protocol):
 
 # ------------------------------------------------------------------------------------------ which words are final
 
-PAUSE_MS, PAUSES = 160, 4   # so much silence may be the end already; told at most so many times in one utterance
+PAUSE_MS, PAUSES = 240, 4   # so much silence may be the end already; told at most so many times in one utterance
 SURE, STABLE = 0.9, 4      # this confident, or unchanged for this many steps
 
 
@@ -387,6 +387,7 @@ class Listener:
         self.eos_steps = max(1, int(round(eos_ms / (STEP_S * 1000))))
         self.pause_steps = int(round(pause_ms / (STEP_S * 1000)))
         self.asked = False                      # the recognizer was asked for its final words, and nothing was said since
+        self.peeked = False                     # the screen was asked to be captured while waiting for Scribe's early commit
         self.told, self.pauses = "", 0          # the words the last `pause` of this utterance told, and how many there were
         self.vad = vad or EnergyVad()
         self.pre_n = max(0, int(round(preroll_ms / (STEP_S * 1000))))
@@ -436,12 +437,12 @@ class Listener:
             self.active, self.silent, self.steps = True, 0, 0
             self.rec.start()
             self.committer.reset()
-            self.hyp, self.told, self.pauses, self.asked = [], "", 0, False
+            self.hyp, self.told, self.pauses, self.asked, self.peeked = [], "", 0, False, False
             feed, self.pre = self.pre, []
         else:
             feed = [block]
         if speech:
-            self.silent, self.asked = 0, False
+            self.silent, self.asked, self.peeked = 0, False, False
             self.last_speech_t = self.now
         else:
             self.silent += 1
@@ -459,7 +460,12 @@ class Listener:
     def _pause(self) -> list[Heard]:
         """The words so far, once; again when they are read otherwise while the silence goes on."""
         if not self.asked and self.hyp and hasattr(self.rec, "pause"):      # (no draft yet, or asked a moment ago: at the next block)
-            self.asked = self.rec.pause()        # the drafts are often not right to the end: its final words come sooner so
+            self.asked = self.rec.pause()        # ask Scribe for its final words now so they arrive before EOS
+        if getattr(self.rec, "awaiting_early", False):
+            if not self.peeked:
+                self.peeked = True
+                return [Heard(PAUSE, "", self.now)]  # look at the screen now while Scribe commits; ask once final words arrive
+            return []                                # wait for Scribe's committed final words instead of guessing on a messy draft
         said = " ".join(w for w, _ in self.hyp)
         if not said or said == self.told or self.pauses >= PAUSES:
             return []
@@ -514,7 +520,7 @@ class VoiceSource:
     utterance: what was emitted and, if the model changed its mind after a word was emitted, what it
     finally heard."""
 
-    def __init__(self, audio: AudioInput, recognizer: Recognizer, eos_ms: int = 400, vad=None, log=None, clock=time.monotonic, silence_warn_s: float = 3.0,
+    def __init__(self, audio: AudioInput, recognizer: Recognizer, eos_ms: int = 480, vad=None, log=None, clock=time.monotonic, silence_warn_s: float = 3.0,
                  pause_ms: int = PAUSE_MS):
         self.audio, self.rec, self.log, self.clock = audio, recognizer, log, clock
         self.listener = Listener(recognizer, eos_ms=eos_ms, vad=vad, pause_ms=pause_ms)

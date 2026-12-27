@@ -13,6 +13,7 @@ from dataclasses import dataclass
 MIN_SIDE, QUALITY = 280, 80
 SCREEN_SIDE = 1280        # pixels on the longer side: a third fewer tokens than 1568, and text of 11 points is read as well
                           # (with BICUBIC and this quality; at 1120 it is not. Measured on 26 December 2026)
+PRIOR_SIDE, PRIOR_QUALITY = 640, 70   # the "before" comparison picture only shows what changed (~4x fewer tokens/bytes)
 STEP_PX = 3               # the screen is compared at every 3rd pixel
 SMALL = 16                # more points than this differ: something small happened, such as a typed word or a tick in a box
                           # (a word of 7 letters: 35, a box: 20; a caret: 6, the clock's next minute: at most 14)
@@ -26,6 +27,32 @@ class Picture:
     size: tuple                       # pixels (width, height)
     frame: tuple                      # the window in screen points (x, y, width, height)
     ms: float = 0.0
+    _thumb: bytes | None = None
+
+    def thumb(self) -> bytes:
+        """A smaller copy of this picture for use as the `before` comparison image (~640 px, ~4x fewer tokens)."""
+        if self._thumb is None:
+            self._thumb = shrink(self.jpeg)
+        return self._thumb
+
+
+def shrink(jpeg: bytes, max_side: int = PRIOR_SIDE, quality: int = PRIOR_QUALITY) -> bytes:
+    """Downscale an encoded image to at most `max_side` on its longer side; returns `jpeg` unchanged if small or not an image."""
+    if not jpeg:
+        return jpeg
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(jpeg))
+        w, h = im.size
+        k = max_side / max(w, h)
+        if k >= 1:
+            return jpeg
+        im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.Resampling.BILINEAR)
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=quality)
+        return out.getvalue()
+    except Exception:                          # noqa: BLE001 - fake bytes in tests pass through untouched
+        return jpeg
 
 
 def encode(px, max_side: int = SCREEN_SIDE, quality: int = QUALITY) -> tuple[bytes, tuple] | None:
