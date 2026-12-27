@@ -133,7 +133,7 @@
       pick("handoff.thinking", [["off", "Off"], ["low", "Low"], ["high", "High"], ["max", "Max"]], v["handoff.thinking"], "Thinking"));
     return [online ? provider(p).model : "Looking, acting and replying", "Works out what to do from what's on your screen, and talks to you.", '<div class="group">' + rows + '</div>',
       !online ? "" : "Each time you pause while DeepDive listens, even briefly before you go on talking, and again at each step, this goes to " + provider(p).to +
-        ": a picture of the display you're using, with everything on it, also private windows and notifications; the picture before its last steps; the names of the menu commands of the app in front; and everything heard since you started listening, also talk that wasn't meant for DeepDive, with what it did, typed and said. DeepDive forgets all of it when you stop listening."];
+        ": a picture of the display you're using, with everything on it, also private windows and notifications; the picture before its last steps; the names of the menu commands of the app in front; the name of an app that came to the front, or that sounds like a word you said; whether a window closed or Mission Control is open; and everything heard since you started listening, also talk that wasn't meant for DeepDive, with what it did, typed and said. DeepDive forgets all of it when you stop listening."];
   }
   function check(key, on, text) {
     return '<label class="check"><button class="checkbox' + (on ? " on" : "") + '" role="checkbox"' + attr({ "aria-checked": on ? "true" : "false", "data-switch": key }) + '></button>' + esc(text) + '</label>';

@@ -13,6 +13,7 @@ import types
 
 # a node's keys -> its accessibility attributes
 ATTRS = {"role": "AXRole", "subrole": "AXSubrole", "title": "AXTitle", "description": "AXDescription", "value": "AXValue",
+         "identifier": "AXIdentifier",
          "enabled": "AXEnabled", "selection": "AXSelectedTextRange"}
 
 NO_VALUE, UNSUPPORTED, API_DISABLED = -25212, -25205, -25211
@@ -123,6 +124,7 @@ class World:
         self.opened: list[str] = []
         self.set_calls: list[tuple[int, str, object]] = []
         self.things: list = []                      # elements that can be found by a point
+        self.over: dict[int, list] = {}             # pid -> what this app shows over the others (the Dock)
         self.launchable: dict[str, tuple] = {}      # name -> (bundle id, pid)
         self.open_does_nothing = False
         self._real_run = subprocess.run
@@ -145,6 +147,24 @@ class World:
         self.app_elements[pid] = AXUIElementRef(attrs, pid)
         if front or not self.front_pid:
             self.front_pid = pid
+
+    def add_dock(self, *icons, top=816, overview=(), old=False):
+        """The Dock with these icons, 60 wide, from x = 500; overview: the names of the windows that Mission Control shows, from x = 100.
+        As macOS 27 has it (seen on 26 December 2026); old: the Dock shows Mission Control."""
+        self.apps[600] = RunningApp("Dock", "com.apple.dock", 600, "/System/Library/CoreServices/Dock.app", False)
+        shown = [element({"role": "AXList", "children": [{"role": "AXDockItem", "title": n, "frame": [500 + 60 * i, top, 60, 84]}
+                                                         for i, n in enumerate(icons)]}, 600)]
+        views = [element({"role": "AXGroup", "identifier": "mc.display", "children": [
+            {"role": "AXButton", "identifier": f"x.app{i}.space.1", "title": n, "frame": [100 + 400 * i, 200, 300, 200]} for i, n in enumerate(overview)]}, 600 if old else 601)]
+        self.apps[601] = RunningApp("WindowManager", "com.apple.WindowManager", 601, "/System/Library/CoreServices/WindowManager.app", False)
+        for pid, name, has in ((600, "Dock", shown + (views if overview and old else [])), (601, "WindowManager", views if overview and not old else [])):
+            self.app_elements[pid] = AXUIElementRef({"AXRole": "AXApplication", "AXTitle": name, "AXChildren": NSArray(has)}, pid)
+            self.over[pid] = has
+
+    def leave(self, pid, front):
+        """This app has quit, and that one is in front."""
+        self.apps.pop(pid), self.app_elements.pop(pid)
+        self.front_pid = front
 
     def field(self) -> str:
         """What the posted key events typed into the focused field: text events add, Delete (51) removes
@@ -198,7 +218,7 @@ class World:
     def element_at(self, app, x, y, out):
         """The innermost element with a frame around this point."""
         assert out is None
-        found, todo = None, [app.attrs.get("AXFocusedWindow"), *self.things]
+        found, todo = None, [app.attrs.get("AXFocusedWindow"), *(t for t in self.things if t.pid == app.pid), *self.over.get(app.pid, ())]
         while todo:
             el = todo.pop(0)
             if el is None:
@@ -321,6 +341,7 @@ class World:
             monkeypatch.setitem(sys.modules, name, mod)
         monkeypatch.setattr(ax.subprocess, "run", self.run)
         monkeypatch.setattr(ax.time, "sleep", lambda s: None)
+        monkeypatch.setattr(ax.MacReader, "runs", staticmethod(lambda pid: pid in self.apps))
         from fastcu.live import macos
         monkeypatch.setattr(macos.subprocess, "run", self.run)
         monkeypatch.setattr(macos.time, "sleep", lambda s: None)

@@ -509,7 +509,8 @@ def test_clicks_go_through_the_panel_only_for_one_that_would_land_on_it():
 def test_every_way_to_act_is_behind_the_gate():
     """What MacOps can do to the Mac is either gated or only reads."""
     does = {n for n in vars(MacOps) if not n.startswith("_")}
-    reads = {"front", "attr", "attrs", "focused_element", "app_element", "thing_at", "things_around", "words_at", "window_frame", "controls", "is_browser", "commands", "selection", "wait"}
+    reads = {"front", "attr", "attrs", "focused_element", "app_element", "thing_at", "things_around", "words_at", "window_frame", "controls", "is_browser", "commands", "selection", "wait",
+             "runs", "open_apps", "front_window", "closed", "on_top", "dock_icons", "overview"}
     assert does - reads == set(GatedOps.ACTING) | {"type_text"}
 
 

@@ -177,7 +177,7 @@ MOUSE_BUTTONS = ("left", "right")
 
 
 # what takes a click as a whole, whatever it is made of
-PARTS = frozenset(("AXButton", "AXCell", "AXCheckBox", "AXComboBox", "AXDisclosureTriangle", "AXIncrementor", "AXLink", "AXMenuBarItem",
+PARTS = frozenset(("AXButton", "AXCell", "AXCheckBox", "AXComboBox", "AXDisclosureTriangle", "AXDockItem", "AXIncrementor", "AXLink", "AXMenuBarItem",
                    "AXMenuButton", "AXMenuItem", "AXPopUpButton", "AXRadioButton", "AXRow", "AXSearchField", "AXSlider", "AXStepper",
                    "AXTextArea", "AXTextField"))
 
@@ -186,9 +186,13 @@ CONTROLS = {"AXButton": "button", "AXMenuButton": "dropdown", "AXPopUpButton": "
             "AXMenuItem": "option", "AXTextField": "field", "AXTextArea": "field", "AXSearchField": "field", "AXComboBox": "field", "AXSlider": "slider",
             "AXIncrementor": "stepper", "AXStepper": "stepper", "AXDisclosureTriangle": "arrow"}
 WINDOW_BUTTONS = {"AXCloseButton": "close this window", "AXMinimizeButton": "minimize this window", "AXZoomButton": "zoom this window",
-                  "AXFullScreenButton": "zoom this window"}           # these have no name of their own
+                  "AXFullScreenButton": "full screen for this window"}           # these have no name of their own
 FIELDS = ("AXTextField", "AXTextArea", "AXSearchField", "AXComboBox")
 LISTS = ("AXRow", "AXCell", "AXOutline", "AXTable", "AXList", "AXBrowser")
+
+
+DOCK = "com.apple.dock"
+OVERVIEW = ("com.apple.WindowManager", DOCK)       # what shows Mission Control: in macOS 27 the first, before it the Dock
 
 
 class MacOps:
@@ -199,10 +203,73 @@ class MacOps:
         self.ax = reader.ax
         self.AS = reader.ax.AS
         self._browsers: set | None = None
+        self._known: dict[str, int] = {}           # the pids of the Dock and of what shows Mission Control
 
     # -- reading (what the executors check before and after acting)
     def front(self) -> dict | None:
         return self.reader.front()
+
+    def runs(self, pid: int) -> bool:
+        return self.reader.runs(pid)
+
+    def open_apps(self) -> list[str]:
+        """The names of the apps that are open, those in the Dock."""
+        return [a["name"] for a in self.reader.running_apps() if a.get("regular") and a["name"]]
+
+    def front_window(self, pid: int):
+        """The window in front of this app, to ask later whether it was closed."""
+        return self.ax.attr_raw(self.ax.app_element(pid), "AXFocusedWindow") if pid else None
+
+    def closed(self, window) -> bool:
+        return window is not None and self.ax.closed(window)
+
+    # -- the Dock and Mission Control lie over every app, and no app tells of them
+    def _process(self, bundle_id: str) -> int | None:
+        pid = self._known.get(bundle_id)
+        if pid is None or not self.reader.runs(pid):
+            self._known = {a["bundle_id"]: a["pid"] for a in self.reader.running_apps() if a["bundle_id"] in (DOCK, *OVERVIEW)}
+        return self._known.get(bundle_id)
+
+    def _overview(self) -> int | None:
+        """The process that shows Mission Control now."""
+        for pid in filter(None, map(self._process, OVERVIEW)):
+            for one in self.ax.attr_raw(self.ax.app_element(pid), "AXChildren") or []:
+                if str(self.attr(one, "AXIdentifier") or "").split(".")[0] == "mc":
+                    return pid
+        return None
+
+    def overview(self) -> bool:
+        """Does Mission Control cover the windows now?"""
+        try:
+            return self._overview() is not None
+        except Exception:                          # noqa: BLE001 - it tells nothing
+            return False
+
+    def on_top(self, x: float, y: float) -> dict | None:
+        """The icon of the Dock at this point, or the window that Mission Control shows there; as thing_at. None: neither."""
+        try:
+            for pid in filter(None, (self._process(DOCK), self._overview())):
+                on = self.thing_at(pid, x, y)
+                if on and on["part"] and on["frame"]:
+                    return on
+        except Exception:                          # noqa: BLE001 - it tells nothing
+            pass
+        return None
+
+    def dock_icons(self) -> list[dict]:
+        """The icons of the Dock, also while it is hidden (then they lie outside of the screen): [{"role", "label", "frame", "part"}]."""
+        try:
+            pid, out = self._process(DOCK), []
+            for group in self.ax.attr_raw(self.ax.app_element(pid), "AXChildren") or [] if pid else []:
+                for el in (self.ax.attr_raw(group, "AXChildren") or []) if self.attr(group, "AXRole") == "AXList" else []:
+                    got = self.ax.attrs(el, ("AXRole", "AXTitle", "AXPosition", "AXSize"))
+                    p, s = got.get("AXPosition"), got.get("AXSize")
+                    if got.get("AXRole") == "AXDockItem" and got.get("AXTitle") and p and s:
+                        frame = (*p, *s)
+                        out.append({"role": "AXDockItem", "label": str(got["AXTitle"]).strip()[:60], "frame": frame, "part": ("AXDockItem", frame)})
+            return out
+        except Exception:                          # noqa: BLE001 - it tells nothing
+            return []
 
     def attr(self, el, name: str):
         return self.ax.attr(el, name)
@@ -225,6 +292,8 @@ class MacOps:
                 role = self.attr(el, "AXRole")
                 if role in PARTS and (frame := frame_of(self, el)):
                     thing["part"] = (role, frame)
+                    if self.attr(el, "AXSubrole") == "AXCloseButton":
+                        thing["closes"] = True
                     if role in ("AXPopUpButton", "AXComboBox") and isinstance(v := self.attr(el, "AXValue"), str):
                         thing["value"] = v.strip()[:60]        # what is chosen there, which is what is written on it
                     break

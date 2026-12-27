@@ -13,9 +13,12 @@ FRESH_S = 1.1
 READ_S = 0.5              # an app that is slow to answer is not read any further
 DEEP, LONG = 3, 40        # menus in menus; a menu inside another that is longer than this is a list (fonts, languages), no commands
 MOST = 9000               # characters of all names together: more than that, and the deepest are left out
-# menus that list what the person has or did, not what the app can do. They are never read
+# menus that list what the person has or did, not what the app can do. They are never read,
+# but for the Mac's own commands in the Window menu (WINDOW)
 PERSONAL = re.compile(r"\b(recents?|recently|history|bookmarks?|favou?rites?|windows?|tab groups?|profiles?|people|accounts?|services|share|"
                       r"(move|copy|send|go) to|open with)\b", re.I)
+# what the Mac itself puts into such a menu, by the mark it gives it in any language, and what it is called here
+WINDOW = {"performZoom:": "Zoom", "_zoomFill:": "Maximize", "performMiniaturize:": "Minimize"}
 NAMES = ("AXTitle", "AXEnabled", "AXMenuItemMarkChar", "AXMenuItemCmdChar", "AXMenuItemCmdModifiers", "AXChildren")
 SHIFT, OPTION, CONTROL, NO_COMMAND = 1, 2, 4, 8
 
@@ -52,9 +55,14 @@ def read(ax, app, clock=time.monotonic) -> list[Command]:
                     walk(m, (*path, name))
     for top in (ax.attr(ax.attr_raw(app, "AXMenuBar"), "AXChildren") or [])[1:]:        # the first is the Mac's own
         name = str(ax.attr(top, "AXTitle") or "").strip()
-        if name and not PERSONAL.search(name):
-            for m in ax.attr(top, "AXChildren") or []:
+        for m in (ax.attr(top, "AXChildren") or []) if name else []:
+            if not PERSONAL.search(name):
                 walk(m, (name,))
+                continue
+            for item in ax.attr(m, "AXChildren") or []:        # the titles of the windows stand in there, too: they are not even kept
+                a = ax.attrs(item, ("AXIdentifier", "AXEnabled")) if clock() <= till else {}
+                if a.get("AXIdentifier") in WINDOW:
+                    out.append(Command((name, WINDOW[a["AXIdentifier"]]), item, a.get("AXEnabled") is not False))
     return out
 
 

@@ -268,6 +268,15 @@ class AXBackend:
         except Exception as e:
             return "exception:" + type(e).__name__
 
+    def closed(self, el) -> bool:
+        """Was this window closed? Only when the app says that there is no such thing any more, not when it is slow or has quit."""
+        if isinstance(el, OwnApp):
+            return False
+        try:
+            return int(_pair(self.AS.AXUIElementCopyAttributeValue(el, "AXRole", None))[0]) == -25202
+        except Exception:
+            return False
+
     def pid_of(self, el) -> int | None:
         if isinstance(el, OwnApp):
             return os.getpid()
@@ -344,6 +353,17 @@ class MacReader:
         except Exception:
             a = None
         return self._app_record(a) if a is not None else None
+
+    @staticmethod
+    def runs(pid: int) -> bool:
+        """Is this process still there? (Asked of the system itself: what AppKit knows of it can be old.)"""
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return False
+        except OSError:                                    # there, but not ours
+            pass
+        return True
 
     def _own_window_shown(self) -> bool:
         try:

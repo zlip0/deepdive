@@ -191,6 +191,13 @@ class Hands:
 
         def run():
             f = self.ops.activate(target) or {}
+            if not f.get("no_front"):              # opened from Mission Control, it is in front, but stays covered
+                for _ in range(4):                 # (it may be closing: a key too many would reach the app)
+                    if not self.ops.overview():
+                        break
+                    self.ops.wait(0.2)
+                else:
+                    self.ops.key("esc")
             same = f.get("no_front") or (f.get("name") or "").casefold() == name.casefold() or \
                 (app.get("bundle_id") and f.get("bundle_id") == app["bundle_id"])
             return p.done() if same else p.failed("the app did not come to the front")

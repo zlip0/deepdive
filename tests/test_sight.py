@@ -272,9 +272,8 @@ def test_only_a_clear_yes_to_the_question_counts(mac, monkeypatch):
 
 def test_a_click_on_the_card_answers_at_once(mac):
     for answer, opened in (("yes", ["Claude"]), ("no", [])):
-        mac.opened.clear()
-        mac.launchable["Claude"] = ("x.claude", 800)
-        r = Run(mac, [{"steps": [{"do": "open_app", "name": "cloud"}], "finished": True}, {"finished": True, "say": "x"}], engine=True)
+        r = claude(mac, engine=True)
+        r.thoughts = [{"steps": [{"do": "open_app", "name": "cloud"}], "finished": True}, {"finished": True, "say": "x"}]
         r.s.pilot.apps, real = lambda: CLAUDE, r.hud
 
         def hud(e, r=r, real=real, answer=answer):
@@ -305,8 +304,10 @@ CLAUDE = [{"name": "Claude", "path": "/Applications/Claude.app", "bundle_id": "x
 
 
 def claude(mac, *names, answer=None, **kw):
-    """Asked to open these apps, one request each."""
+    """Asked to open these apps, one request each. None of them is open at first."""
     mac.opened.clear()
+    if 800 in mac.apps:
+        mac.leave(800, 500)
     mac.launchable["Claude"] = ("x.claude", 800)
     r = Run(mac, [{"steps": [{"do": "open_app", "name": n}], "finished": True} for n in names] + [{"finished": True, "say": "x"}], **kw)
     r.s.pilot.apps = lambda: CLAUDE
@@ -379,7 +380,7 @@ def test_nothing_that_decides_names_a_program_a_site_or_a_kind_of_document():
     for word in ("gmail", "email", "e-mail", "inbox", "recipient", "subject", "draft", "claude", "brave", "chrome", "wikipedia",
                  "youtube", "spotify", "slack", "excel", "calendar", "invoice", "notes app", "jev"):
         assert word not in told_to_models, word
-    assert len(S.think()) < 4400 and len(S.think(True)) < 5300                                                              # short on purpose: every word costs time
+    assert len(S.think()) < 4750 and len(S.think(True)) < 5400                                                              # short on purpose: every word costs time
 
 
 def test_every_app_here_is_found_by_its_own_name():
@@ -2328,3 +2329,275 @@ def test_a_place_written_into_the_words_counts():
     assert [(s.get("what") or s.get("into"), s.get("aim"), s.get("aim_end")) for s in got] == [
         ("Rename in the menu", [494, 622], None), ("Subject field", [790, 593], None), ("a", [1, 2], [3, 4]), ("cell", [7, 8], None)]
     assert got[1]["text"] == "see [1, 2]"
+
+
+# ---------------------------------------------------------------- it does what was asked, and nothing else (26 December)
+
+def quitting(mac, *thoughts, **kw):
+    """Notes is in front and quits on cmd-q (or its command); then Brave is in front."""
+    mac.add_app("Notes", "com.apple.Notes", 700, front=True)
+    for pid, name in ((700, "Notes"), (500, "Brave")):
+        menus(mac, item(name, item(f"Quit {name}", keys="Q", pid=pid), pid=pid), pid=pid)
+    r = Run(mac, thoughts, handoff__thinking="off", **kw)
+
+    def moves(*a, **k):
+        if 700 in mac.apps:
+            mac.leave(700, 500)
+        return True
+    r.display.settle = moves
+    return r
+
+
+def test_the_model_is_told_that_the_app_has_quit_and_which_one_is_in_front(mac):
+    """It saw the browser behind it, took the quit for failed, and quit the browser too."""
+    r = quitting(mac, {"steps": [{"do": "press", "keys": "cmd+q"}]}, {"finished": True}).say("command q")
+    assert told(r)["done"] == ["press cmd+q", "Notes has quit. In front now: Brave Browser"] and r.ends() == ["done"]
+    assert "in front" not in str(told(r, 0)) and len(r.keys) == 1
+
+
+@pytest.mark.parametrize("again", [{"do": "press", "keys": "cmd+q"}, {"do": "command", "name": "Brave > Quit Brave"}])
+def test_a_second_app_is_not_quit_after_the_one_they_meant(mac, again):
+    r = quitting(mac, {"steps": [{"do": "press", "keys": "cmd+q"}]}, {"steps": [again]}, {"finished": True}).say("command q")
+    assert len(r.keys) == 1 and mac.performed == [] and S.QUIT_ALREADY in told(r)["done"][-1] and r.ends() == ["done"]
+    r = quitting(mac, {"steps": [{"do": "press", "keys": "cmd+q"}]}, {"steps": [again]}, {"steps": [again]}).say("command q")       # it insists
+    assert len([k for k in r.keys]) == 2 and mac.performed == [] and r.ends() == ["done"] and r.said() == []
+
+
+def test_two_apps_are_quit_when_that_was_asked(mac):
+    quit_ = {"do": "press", "keys": "cmd+q"}
+    r = quitting(mac, {"steps": [quit_]}, {"steps": [{**quit_, "again": True}], "finished": True}).say("quit notes and the browser")
+    assert len(r.keys) == 2 and r.ends() == ["done"]
+    r = quitting(mac, {"steps": [quit_]}, {"finished": True}, {"steps": [quit_], "finished": True}).say("command q")
+    before = len(r.keys)
+    r.say("command q")                                                              # the next request is a new one
+    assert len(r.keys) == before + 1 and r.ends() == ["done"] * 2
+
+
+def test_an_app_that_only_came_to_the_front_is_told_too(mac):
+    r = Run(mac, [{"steps": [{"do": "open_app", "name": "Notes"}]}, {"finished": True}], handoff__thinking="off").say("open my notes")
+    assert told(r)["done"][-1] == "in front now: Notes"
+    r = Run(mac, [{"steps": [{"do": "press", "keys": "down"}]}, {"finished": True}], handoff__thinking="off").say("go down")
+    assert "in front" not in str(told(r))
+
+
+def test_what_came_up_by_itself_is_left_alone_and_the_newest_request_wins():
+    rules = S.think()
+    for said in ("came up by itself is theirs to answer: leave it alone", "leave full screen, just to get ready", "It takes the place of this one"):
+        assert said in rules
+    assert macos.WINDOW_BUTTONS["AXFullScreenButton"].startswith("full screen") and macos.WINDOW_BUTTONS["AXZoomButton"].startswith("zoom")
+
+
+def test_a_new_request_takes_the_place_of_the_old_one_also_when_it_came_in_pieces(mac):
+    r = Run(mac, handoff__thinking="off")
+    r.thoughts = [lambda: (r.speak("open"), r.speak("a new tab"), {"steps": [{"do": "press", "keys": "down"}]})[2],
+                  {"finished": True, "later": "open a new tab"}, TAB]
+    r.say("double tap again").later()
+    assert asked(r) == ["double tap again", "open a new tab"] and [k for k, _ in r.keys] == [macos.KEYCODES["t"]]        # nothing more of the old one
+    r = Run(mac, handoff__thinking="off")
+    r.thoughts = [lambda: (r.speak("open a new tab"), {"steps": [{"do": "press", "keys": "down"}]})[1],
+                  lambda: (r.speak("and go down"), {"finished": True})[1], {"finished": True, "later": "open a new tab"}, TAB, {"steps": [{"do": "press", "keys": "down"}], "finished": True}]
+    r.say("double tap again").later()
+    assert asked(r) == ["double tap again", "open a new tab"] and told(r)["said_since"] == ["and go down"] and len(r.keys) == 2      # what came after that is done, too
+    assert S.put_together("open a new tab", ["the second one", "open", "a new tab", "go on"]) == ["open a new tab", "go on"]
+    assert S.put_together("open notes", ["close it", "open notes"]) == ["open notes"] and S.put_together("delete all", ["go on"]) == []
+
+
+# -- a word that sounds like an app that is open
+OPEN = ["Finder", "Brave Browser", "Claude"]
+
+
+def test_a_word_that_sounds_like_an_open_app_is_also_read_as_its_name():
+    read = lambda s: S.heard_as(s, OPEN)                                            # noqa: E731
+    assert read("open my work profile in brief") == "open my work profile in Brave" and read("open cloud") == "open Claude"
+    for same in ("open brave", "open preview", "close the tab", "click it", "find the folder", "maximize", ""):
+        assert read(same) == "", same
+    assert S.heard_as("open brief", ["Finder"]) == ""                               # only what is open
+
+
+def test_the_other_reading_is_told_at_every_place_it_is_heard(mac):
+    r = Run(mac, handoff__thinking="off")
+    r.thoughts = [lambda: (r.speak("the top bar in brief"), {"steps": [{"do": "press", "keys": "down"}]})[1], {"finished": True}, {"finished": True, "say": "x"}]
+    r.say("double tap in brief")
+    assert told(r, 0)["also_heard"] == ["double tap in Brave"] and told(r, 1)["said_since"] == ["the top bar in brief (also heard: the top bar in Brave)"]
+    assert r.s.story[-1]["also_heard"] == ["double tap in Brave"]                    # and later on, too
+    r = Run(mac, [{"finished": True, "say": "x"}]).say("open the page")
+    assert "also_heard" not in told(r) and "Brave" not in r.thought[0][2]           # no name is sent for nothing
+    r = Run(mac, [{"finished": True, "say": "x"}])
+    r.s.on_event(WordEvent(TYPED, "in brief"))
+    assert "also_heard" not in told(r)                                              # what is typed is not misheard
+
+
+def test_an_open_app_goes_before_one_that_is_not(mac):
+    apps = [{"name": "Preview", "path": "", "bundle_id": "x.preview"}, {"name": "Brave Browser", "path": "", "bundle_id": "com.brave.Browser"}]
+    assert S.app_like("Brief", apps)["name"] == "Preview" and S.app_like("Brief", apps, OPEN)["name"] == "Brave Browser"
+    r = Run(mac, [{"steps": [{"do": "open_app", "name": "Brief"}], "finished": True}])
+    r.s.pilot.apps = lambda: apps
+    r.say("open brief")
+    assert mac.opened == ["Brave Browser"] and cards(r) == [] and r.ends() == ["done"]
+
+
+# -- the Dock and Mission Control lie over every app
+def dock_click(mac, what, at_, *more, **kw):
+    mac.events.clear()
+    r = Run(mac, [{"steps": [{"do": "click", "what": what, "at": at([*at_, 0, 0]), **kw}], "finished": True}, *more, {"finished": True, "say": "x"}])
+    return r.say("click the icon")
+
+
+def test_the_icon_of_the_dock_that_was_named_is_clicked_also_when_the_model_points_beside_it(mac):
+    """The browser's icon was refused four times, and the place given was that of another app's icon (26 December)."""
+    mac.add_dock("Finder", "Brave Browser", "Maps", "Mail")
+    middle, near = (590, 858), lambda r, p: len(r.clicks) == 1 and all(abs(a - b) < 2 for a, b in zip(r.clicks[0], p))
+    for place in ((590, 850), (650, 850), (640, 790), (780, 800)):                  # on it, on the next one, above, far along the Dock
+        assert near(dock_click(mac, "Brave's lion icon in the Dock, between Finder and the green icon", place), middle), place
+    assert near(dock_click(mac, "the first icon", (650, 850), label="Mail"), (710, 858))
+    r = dock_click(mac, "the green icon", (650, 850), {"steps": [{"do": "click", "what": "the green icon", "at": at([650, 850, 0, 0])}], "finished": True})
+    assert S.OTHER_THING in told(r)["done"][0] and near(r, (650, 850))              # not named: asked once, then it is meant
+    r = dock_click(mac, "the icon between Finder and Mail", (650, 850))
+    assert r.clicks == [] and S.OTHER_THING in told(r)["done"][0]                   # these two only tell where it is
+
+
+def test_a_hidden_dock_takes_no_click_and_a_window_above_it_keeps_its_own(mac, monkeypatch):
+    ops, bar = window(mac, element({"role": "AXButton", "title": "Brave settings", "frame": [600, 770, 80, 30]}, 500))
+    real = ops.thing_at
+    monkeypatch.setattr(ops, "thing_at", lambda self, pid, x, y: real(self, pid, x, y) or (bar if pid == 500 else None))
+    mac.add_dock("Finder", "Brave Browser")
+    assert dock_click(mac, "the Brave settings button", (640, 785)).clicks == [(pytest.approx(640, abs=1), pytest.approx(785, abs=1))]
+    mac.add_dock("Finder", "Brave Browser", top=905)
+    r = dock_click(mac, "the Brave icon in the Dock", (590, 880))
+    assert r.clicks == [] and told(r)["done"][0].endswith(S.BEHIND)
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_a_window_in_mission_control_is_clicked_at_once_and_hidden_buttons_are_not_offered(mac, monkeypatch, old):
+    menus(mac, item("File", item("Close Window")))
+    ops, bar = window(mac, element({"role": "AXButton", "title": "Block", "frame": [600, 500, 80, 30]}, 500))
+    monkeypatch.setattr(ops, "controls", lambda self, pid, seen: [{"role": "AXButton", "kind": "button", "name": "Block", "frame": (600.0, 500.0, 80.0, 30.0)}])
+    r = Run(mac, [{"finished": True, "say": "x"}]).say("what is this")
+    assert "controls" in told(r) and "commands" in told(r) and "note" not in told(r)
+    mac.add_dock("Finder", "Brave Browser", overview=["Private page", "Secret page"], old=old)
+    r = noted(Run(mac, [{"steps": [{"do": "click", "what": "the window at the left", "at": at([250, 300, 0, 0])}], "finished": True}])).say("go to that window")
+    assert r.clicks == [(pytest.approx(250, abs=1), pytest.approx(300, abs=1))] and r.ends() == ["done"] and not {"controls", "commands"} & set(told(r)) and told(r)["note"] == S.OVERVIEW
+    assert "Private" not in str(r.thought) and [e["overview"] for e in r.log if e["event"] == "reason"] == [True]
+    mac.events.clear()
+    r = Run(mac, [{"steps": [{"do": "click", "what": "the desktop", "at": at([700, 600, 0, 0])}], "finished": True}]).say("go to the desktop")
+    assert len(r.clicks) == 1                                                        # nothing is known of that place: it is not refused
+    mac.events.clear()
+    r = Run(mac, [{"steps": [into("the name", "Sam", at=at([700, 600, 0, 0]))]}, {"finished": True, "say": "x"}]).say("write Sam")
+    assert mac.events == [] and S.COVERED in told(r)["done"][0]
+
+
+def test_an_app_opened_from_mission_control_is_seen(mac, monkeypatch):
+    mac.add_app("Notes", "com.apple.Notes", 700)
+    mac.add_dock("Finder", overview=["A page"])
+    r = Run(mac, [{"steps": [{"do": "open_app", "name": "Notes"}], "finished": True}]).say("open notes")
+    assert [k for k, _ in r.keys] == [macos.KEYCODES["esc"]] and r.ends() == ["done"]
+    closing = [True, True, False]
+    monkeypatch.setattr(macos.MacOps, "overview", lambda self: closing.pop(0) if closing else False)
+    mac.events.clear()
+    r = Run(mac, [{"steps": [{"do": "open_app", "name": "Notes"}], "finished": True}]).say("open notes")
+    assert r.keys == []                                                              # it went away by itself: no key reaches the app
+
+
+def test_leaving_mission_control_is_told_and_the_early_question_knows_it_too(mac):
+    """"Go back" closed it, and then went back a page in the browser as well (26 December)."""
+    mac.add_dock("Finder", overview=["A page"])
+    r = Run(mac, [lambda: (mac.add_dock("Finder"), {"steps": [{"do": "press", "keys": "escape"}]})[1], {"finished": True}], handoff__thinking="off").say("go back")
+    assert "press escape, and that is all" in told(r, 0)["note"] and "note" not in told(r) and told(r)["done"][-1] == S.LEFT and r.ends() == ["done"]
+    mac.add_dock("Finder", overview=["A page"])
+    r = Run(mac, [{"finished": True, "say": "x"}, {"finished": True, "say": "x"}])
+    r.s.pilot.guess("go back", [], r.s)
+    assert r.s.guess.done.wait(2) and told(r, 0)["note"] == S.OVERVIEW               # this pilot has not looked before
+
+
+# -- the window they meant, and not the next one
+SHUT_BUTTON = [306.0, 170.0, 16.0, 16.0]
+
+
+def windows(mac, *thoughts, stays=False, more=True, **kw):
+    """Two windows of one app, one over the other; what closes a window (its red button, cmd-w) closes the one in front."""
+    def one(title):
+        el = element({"role": "AXWindow", "title": title, "frame": [300.0, 163.0, 1000.0, 661.0], "children": [
+            {"role": "AXButton", "subrole": "AXCloseButton", "frame": SHUT_BUTTON}, {"role": "AXButton", "title": "Go", "frame": BUTTON}]}, 500)
+        return el
+    front, behind = one("Private one"), one("Private two")
+    mac.app_elements[500].attrs["AXFocusedWindow"] = front
+    menus(mac, item("File", item("Close Window", keys="W", mods=M.SHIFT)))
+    r = Run(mac, thoughts, handoff__thinking="off", **kw)
+    did = [0]
+
+    def moves(*a, **k):
+        events = [e for e in mac.events if isinstance(e, dict) and (e.get("mouse") == 1 or e.get("down"))] + mac.performed
+        if len(events) > did[0] and not stays and mac.app_elements[500].attrs.get("AXFocusedWindow") is front:
+            front.attrs = {"_dead": True}
+            mac.app_elements[500].attrs.pop("AXFocusedWindow")
+            if more:
+                mac.app_elements[500].attrs["AXFocusedWindow"] = behind
+        did[0] = len(events)
+        return True
+    r.display.settle = moves
+    return r
+
+
+SHUTS = [{"do": "press", "keys": "cmd+w"}, {"do": "command", "name": "File > Close Window"},
+         {"do": "click", "what": "the red close button", "at": [round(314 / 1.44), round(178 / 0.9)]}]
+
+
+def acted(mac, r):
+    return len(r.clicks) + len(r.keys) + len(mac.performed)
+
+
+@pytest.mark.parametrize("first", SHUTS)
+@pytest.mark.parametrize("second", SHUTS)
+def test_the_next_window_is_not_closed_after_the_one_they_meant(mac, first, second):
+    """"Close the browser window" closed two: the second look saw the next window and took the first click for failed."""
+    r = windows(mac, {"steps": [first]}, {"steps": [second]}, {"finished": True}).say("close the window")
+    assert acted(mac, r) == 1 and r.ends() == ["done"]
+    assert told(r, 1)["done"][0].endswith(S.SHUT + S.NEXT_ONE) and S.SHUT_ALREADY in told(r)["done"][-1] and "Private" not in str(r.thought)
+
+
+def test_more_windows_are_closed_when_that_was_asked_and_tabs_as_ever(mac):
+    shut = SHUTS[0]
+    r = windows(mac, {"steps": [shut]}, {"steps": [{**shut, "again": True}], "finished": True}).say("close all windows")
+    assert len(r.keys) == 2 and r.ends() == ["done"]
+    mac.events.clear()
+    r = windows(mac, {"steps": [shut]}, {"steps": [shut]}, {"finished": True}, stays=True).say("close two tabs")                    # the window stays
+    assert len(r.keys) == 2 and S.SHUT not in str(told(r)["done"])
+    mac.events.clear()
+    r = windows(mac, {"steps": [shut]}, {"finished": True}, {"steps": [shut], "finished": True}).say("close the window").say("close the window")
+    assert len(r.keys) == 2                                                          # the next request is a new one
+    mac.events.clear()
+    down = {"steps": [{"do": "press", "keys": "down"}]}
+    r = windows(mac, down, {"steps": [shut]}, {"finished": True}, {"steps": [shut], "finished": True}, stays=True)
+    r.say("go down and close it")
+    r.s.pilot.shut = 2                                                               # (as when its second answer did close a window)
+    assert r.say("close the window").ends() == ["done"] * 2 and len(r.keys) == 3
+    mac.events.clear()
+    r = windows(mac, {"steps": [shut, shut], "finished": True}).say("close both windows")
+    assert len(r.keys) == 2 and len(r.thought) == 1 and r.ends() == ["done"]         # both in one answer: both are meant
+
+
+def test_the_last_window_and_a_dialog_that_was_answered(mac):
+    r = windows(mac, {"steps": [SHUTS[0]]}, {"finished": True}, more=False).say("close the window")
+    assert told(r)["done"][0].endswith(S.SHUT)                                       # there is no other one
+    mac.events.clear()
+    go = {"do": "click", "what": "the Go button", "at": at(BUTTON)}
+    r = windows(mac, {"steps": [go]}, {"steps": [SHUTS[0]], "finished": True}).say("press go and close the window")
+    assert len(r.clicks) == 1 and len(r.keys) == 1 and S.SHUT + S.NEXT_ONE in told(r)["done"][0]      # a dialog went: the window is still to be closed
+
+
+def test_what_the_model_says_of_a_step_does_not_make_it_a_closing_one(mac):
+    th = S.read_thought(json.dumps({"steps": [{"do": "click", "what": "x", "at": [1, 1], "closes": True}]}))
+    assert "closes" not in th.steps[0]
+
+
+# -- as large as the screen, without full screen
+def test_the_macs_own_window_commands_are_offered_and_no_title_of_a_window(mac):
+    def own(mark, name):
+        el = item(name)
+        el.attrs["AXIdentifier"] = mark
+        return el
+    menus(mac, item("File", item("New")), item("Window", own("performZoom:", "Zoom"), own("_zoomFill:", "Fill"), own("makeKeyAndOrderFront:", "Secret page"),
+                                               item("Another secret"), item("History", item("Third secret"))))
+    r = Run(mac, [{"steps": [{"do": "command", "name": "Window > Maximize"}], "finished": True}]).say("maximize the window")
+    assert told(r)["commands"] == ["File: New", "Window: Zoom | Maximize"] and "ecret" not in str(r.thought)
+    assert mac.performed == [("Fill", "AXPress")] and r.ends() == ["done"]

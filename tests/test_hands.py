@@ -193,3 +193,14 @@ def test_nothing_is_typed_or_clicked_while_the_screen_is_locked(mac, monkeypatch
         r = do(h, plan)
         assert r.status == H.FAILED and "locked" in r.reason, plan.label
     assert mac.events == mac.ran == mac.opened == []
+
+
+def test_a_process_that_ended_is_known():
+    import os
+    import subprocess
+    import sys
+
+    from fastcu.mac.ax import MacReader
+    p = subprocess.Popen([sys.executable, "-c", ""])
+    p.wait()
+    assert MacReader.runs(os.getpid()) and MacReader.runs(1) and not MacReader.runs(p.pid)

@@ -25,13 +25,15 @@ your voice ──► Scribe ──► DeepSeek ───────────
 | Job | Model | What it is sent |
 |---|---|---|
 | Hearing | Scribe v3 Live (ElevenLabs) | the audio while you are speaking |
-| Looking, deciding, talking back | DeepSeek V4.1 Flash Ultrafast (through Vercel, which has Fireworks run it, or straight from Fireworks: you choose in Settings) | a picture of the display and the one before its last steps, the names of the commands in the menus of the app in front, the names and places of the buttons and fields in its window (never what a field holds), the steps so far, and all that was heard or typed since listening or text mode began, also talk that wasn't meant for it, with what it did and said (also the text it typed); forgotten when listening stops or you click Stop |
+| Looking, deciding, talking back | DeepSeek V4.1 Flash Ultrafast (through Vercel, which has Fireworks run it, or straight from Fireworks: you choose in Settings) | a picture of the display and the one before its last steps, the names of the commands in the menus of the app in front, the names and places of the buttons and fields in its window (never what a field holds), the steps so far, the name of an app that came to the front or quit after one of them, whether a window closed and whether Mission Control is open, or that is open and sounds like a word you said, and all that was heard or typed since listening or text mode began, also talk that wasn't meant for it, with what it did and said (also the text it typed); forgotten when listening stops or you click Stop |
 
 - It looks again after its steps, unless it is certain that they were all it took and the screen changed.
 - It picks a button or field from that list by its name and number when it is there, and points at the picture for all else.
 - A click that misses goes to the button right beside it when there is only one. Outside the window in front, it looks again first.
 - It chooses a command from the app's own menus by name when one does what you want, else a shortcut it is sure of, else it clicks.
   Menus that list what is yours (recent files, history, bookmarks, windows) are never read; they are told by their English names.
+  Only Zoom, Maximize ("Fill" on the Mac) and Minimize are taken from the Window menu, by the marks macOS gives them: no title of a window is read.
+- When a step closed a window, it doesn't close the next one behind it, unless you asked for that. In Mission Control, "go back" only leaves it.
 
 The question to DeepSeek already goes out at a short pause (0.24 s), before it is certain that you have finished: the answer is there sooner. ElevenLabs is asked for its final words then, too. When you
 go on talking, or the words are read differently in the end, it is not used and the question is asked again. So a picture of the display can be sent in
