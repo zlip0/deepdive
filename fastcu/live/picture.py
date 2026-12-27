@@ -30,11 +30,13 @@ class Picture:
 
 def encode(px, max_side: int = SCREEN_SIDE, quality: int = QUALITY) -> tuple[bytes, tuple] | None:
     """(JPEG, its size) of a (height, width, 4) array of B, G, R, A bytes; None when it is too small or thin."""
+    import numpy as np
     from PIL import Image
     h, w = px.shape[:2]
     if w < 8 or h < 8:
         return None
-    im = Image.frombuffer("RGB", (w, h), px.tobytes(), "raw", "BGRX", 0, 1)
+    buf = px if px.flags.c_contiguous else np.ascontiguousarray(px)
+    im = Image.frombuffer("RGB", (w, h), memoryview(buf), "raw", "BGRX", 0, 1)
     k = max_side / max(w, h)
     if k < 1:
         im = im.resize((max(1, round(w * k)), max(1, round(h * k))), Image.Resampling.BICUBIC)
@@ -155,7 +157,7 @@ class Display:
         small: such a change is all that is expected, so it ends the wait like any other."""
         t0, last, changed, now = self.clock(), None, False, None
         while not stop():
-            self.sleep(0.08)
+            self.sleep(0.05)
             now = self.sample(pid)
             changed = changed or self.differ(before, now) or small and last is not None and self.touched(before, now) and not self.touched(last, now)
             if changed and last is not None and not self.differ(last, now):

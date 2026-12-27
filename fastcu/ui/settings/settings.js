@@ -149,37 +149,36 @@
 
   // ------------------------------------------------------------------ Accounts
   var ACCOUNTS = [
-    { id: "vercel", name: "Vercel", icon: "models", desc: "DeepSeek through the AI Gateway. Needs paid AI Gateway credit.", env: "AI_GATEWAY_API_KEY", ph: "Paste your key" },
-    { id: "fireworks", name: "Fireworks", icon: "models", desc: "The same DeepSeek, asked directly. Needs Fireworks credit.", env: "FIREWORKS_API_KEY", ph: "Paste your key" },
-    { id: "elevenlabs", name: "ElevenLabs", icon: "mic", desc: "For Scribe, which turns your voice into words.", env: "ELEVENLABS_API_KEY", ph: "Paste your key" }
+    { id: "vercel", name: "Vercel", icon: "models", env: "AI_GATEWAY_API_KEY", ph: "Paste your key" },
+    { id: "fireworks", name: "Fireworks", icon: "models", env: "FIREWORKS_API_KEY", ph: "Paste your key" },
+    { id: "elevenlabs", name: "ElevenLabs", icon: "mic", env: "ELEVENLABS_API_KEY", ph: "Paste your key" }
   ];
 
   function acctRow(a, desc, end) {
     return '<div class="row acct" id="acct-' + a.id + '"><span class="acct-ico" aria-hidden="true">' + I[a.icon] + '</span><div class="row-main"><div class="row-title">' + esc(a.name) + '</div>' +
-      '<div class="row-desc">' + desc + '</div></div>' + (end ? '<div class="row-end">' + end + '</div>' : "") + '</div>';
+      (desc ? '<div class="row-desc">' + desc + '</div>' : "") + '</div>' + (end ? '<div class="row-end">' + end + '</div>' : "") + '</div>';
   }
   function keyAccount(a) {
-    var k = S.keys[a.id], t = testStatus(a.id);
-    var under = t ? '<div class="row-status">' + t + '</div>' : "";
+    var k = S.keys[a.id], t = S.tests[a.id];
+    var under = t && (t.busy || !t.ok || !k.saved) ? '<div class="row-status">' + testStatus(a.id) + '</div>' : "";
     if (k.saved) {
       if (adding === a.id) adding = null;
-      var src = k.where === "env" ? "from " + a.env : "in your Keychain";
-      return acctRow(a, esc(a.desc) + '<div class="row-status">' + statusLine("ok", "Connected") + ' <span class="mono muted">' + esc(k.masked) + '</span> <span class="muted">· ' + src + '</span></div>' + under,
+      return acctRow(a, '<div class="row-status">' + statusLine("ok", "Connected") + '</div>' + under,
         '<button class="btn" data-test="' + a.id + '">Test</button>' + (k.where === "env" ? "" : '<button class="btn" data-remove="' + a.id + '">Remove</button>'));
     }
     if (adding === a.id) {
       var dk = "key-" + a.id;
-      return acctRow(a, esc(a.desc) + ' <a data-open="' + a.id + '-keys">Get a key</a>' + under +
+      return acctRow(a, '<a data-open="' + a.id + '-keys">Get a key</a>' + under +
         '<div class="key-entry"><input class="field mono key" type="password" autocomplete="off" spellcheck="false"' +
         attr({ id: dk, "data-draft": dk, placeholder: a.ph, "aria-label": a.name + " API key" }) + '>' +
         '<button class="btn primary" data-save="' + a.id + '">Save</button><button class="btn" data-add-cancel>Cancel</button></div>', "");
     }
-    return acctRow(a, esc(a.desc) + under, '<button class="btn" data-add="' + a.id + '">Add Key</button>');
+    return acctRow(a, under, '<button class="btn" data-add="' + a.id + '">Add Key</button>');
   }
   function accounts() {
     var by = {}; ACCOUNTS.forEach(function (a) { by[a.id] = a; });
-    return '<h1 class="pane-title">Accounts</h1><p class="pane-lede">Keys stay in your Mac\'s Keychain, never in the settings file.</p>' +
-      section("Looking, acting and replying", '<div class="group">' + keyAccount(by.vercel) + keyAccount(by.fireworks) + '</div>', { note: "One is enough. Only the one chosen under Models is asked." }) +
+    return '<h1 class="pane-title">Accounts</h1>' +
+      section("Looking, acting and replying", '<div class="group">' + keyAccount(by.vercel) + keyAccount(by.fireworks) + '</div>') +
       section("Speech to text", '<div class="group">' + keyAccount(by.elevenlabs) + '</div>');
   }
 

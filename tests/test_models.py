@@ -125,6 +125,71 @@ def test_without_a_key_nothing_is_sent():
     assert net.opened == []
 
 
+def test_fireworks_warms_two_connections_and_skips_retry_once_streaming(monkeypatch):
+    opened = threading.Event()
+    conns = []
+
+    class WarmConn:
+        sock = None
+
+        def connect(self):
+            conns.append(self)
+            if len(conns) >= 2:
+                opened.set()
+
+        def close(self):
+            pass
+
+    f = FireworksClient(lambda: KEY, connect=lambda host, timeout: WarmConn())
+    assert f.AGAIN_S == 3.0 and f.WARM == 2
+    f.warm()
+    assert opened.wait(2.0) and len(f.idle) == 2
+
+    # Once an SSE stream has emitted its first token, AGAIN_S must NOT fire a duplicate request.
+    monkeypatch.setattr(C, "AGAIN_S", 0.05)
+    sent = []
+
+    class SlowStreamConn:
+        sock = None
+
+        def request(self, method, path, data, headers):
+            sent.append(path)
+
+        def getresponse(self):
+            lines = [
+                b'data: {"choices":[{"delta":{"reasoning":"thinking"}}]}\n',
+                b'data: {"choices":[{"delta":{"content":"{\\"finished\\": true}"}}]}\n',
+                b"data: [DONE]\n",
+            ]
+
+            class Resp:
+                status = 200
+
+                def getheader(self, k):
+                    return "text/event-stream" if k.lower() == "content-type" else ""
+
+                def readline(self):
+                    if not lines:
+                        return b""
+                    if len(lines) == 2:
+                        threading.Event().wait(0.12)     # slower than AGAIN_S, AFTER first token already arrived
+                    return lines.pop(0)
+
+                def read(self):
+                    return b""
+
+                def isclosed(self):
+                    return True
+            return Resp()
+
+        def close(self):
+            pass
+
+    c = FireworksClient(lambda: KEY, thinking="low", connect=lambda host, timeout: SlowStreamConn())
+    assert c.complete("s", "u") == '{"finished": true}'
+    assert len(sent) == 1 and "asked_twice" not in c.used
+
+
 def test_the_connection_stays_open_and_one_that_was_closed_meanwhile_is_replaced():
     c, net = vercel(GOOD, GOOD, ConnectionResetError(), GOOD)
     for _ in range(3):

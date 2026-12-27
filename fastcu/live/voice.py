@@ -250,7 +250,7 @@ class Recognizer(Protocol):
 
 # ------------------------------------------------------------------------------------------ which words are final
 
-PAUSE_MS, PAUSES = 240, 3   # so much silence may be the end already; told at most so many times in one utterance
+PAUSE_MS, PAUSES = 160, 4   # so much silence may be the end already; told at most so many times in one utterance
 SURE, STABLE = 0.9, 4      # this confident, or unchanged for this many steps
 
 
@@ -514,7 +514,7 @@ class VoiceSource:
     utterance: what was emitted and, if the model changed its mind after a word was emitted, what it
     finally heard."""
 
-    def __init__(self, audio: AudioInput, recognizer: Recognizer, eos_ms: int = 500, vad=None, log=None, clock=time.monotonic, silence_warn_s: float = 3.0,
+    def __init__(self, audio: AudioInput, recognizer: Recognizer, eos_ms: int = 400, vad=None, log=None, clock=time.monotonic, silence_warn_s: float = 3.0,
                  pause_ms: int = PAUSE_MS):
         self.audio, self.rec, self.log, self.clock = audio, recognizer, log, clock
         self.listener = Listener(recognizer, eos_ms=eos_ms, vad=vad, pause_ms=pause_ms)

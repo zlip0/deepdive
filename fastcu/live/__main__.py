@@ -42,7 +42,7 @@ def build_parser(prog: str = "python -m fastcu.live", description: str | None = 
     v.add_argument("--voice-fast", action="store_true", help="--voice-file: do not pace it like speech")
     v.add_argument("--mic-device", default=None, help="index or name ('list' prints them; 'default': the system's, also "
                                                       "when that is a headset)")
-    v.add_argument("--eos-ms", type=int, default=500, help="the silence that ends a command (ms)")
+    v.add_argument("--eos-ms", type=int, default=400, help="the silence that ends a command (ms)")
     u = ap.add_argument_group("interface")
     u.add_argument("--ui", action="store_true", help="the interface on the screen (macOS)")
     u.add_argument("--ui-listen", action="store_true", help="start listening at once")

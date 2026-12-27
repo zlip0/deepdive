@@ -475,30 +475,35 @@ class Pilot:
             session.reply(PROBLEM, f"{e.who} can't be used.", str(e))
             return FAILED
 
-    def _look(self, session, commands: bool = True):
+    def _look(self, session, commands: bool = True, fresh_menus: bool = True):
         """The screen now, and at the same time the commands of the app in front, unless only a place is looked for."""
         if self.display is None or not self.display.allowed():
             raise Trouble("The screen", "Turn on Screen Recording for DeepDive in System Settings > Privacy & Security.")
         if not commands:
             session.front, self.over = session.hands.ops.front() or {}, session.hands.ops.overview()
             return self.display.place(session.front.get("pid"))
-        return self._use(self._see(session.hands.ops, self.menus), session)
+        return self._use(self._see(session.hands.ops, self.menus, fresh_menus=fresh_menus), session)
 
-    def _see(self, ops, was: Menus) -> View:
+    def _see(self, ops, was: Menus, fresh_menus: bool = True) -> View:
         """was: the commands as they were last read. Nothing is kept here: a guess looks from a thread of its own."""
         front = ops.front() or {}
         pid = front.get("pid")
         view = View(front, None, [], Menus(pid), time.monotonic(), ops.overview())
+        reuse_menus = (not fresh_menus and was.pid == pid and bool(was.commands))
 
         def commands():
-            view.menus = self._menus(ops, pid, was)
+            view.menus = was if reuse_menus else self._menus(ops, pid, was)
         read = threading.Thread(target=self._read_controls, args=(ops, pid, view.controls), name="fastcu-controls", daemon=True)
         reading = threading.Thread(target=commands, name="fastcu-menus", daemon=True)
         if not view.over:                          # (the buttons of a window that is covered are not there to be clicked)
             read.start()
-        reading.start()
+        if reuse_menus:
+            view.menus = was
+        else:
+            reading.start()
         view.shot = self.display.take(pid)
-        reading.join(M.FRESH_S + M.READ_S)
+        if not reuse_menus:
+            reading.join(M.FRESH_S + M.READ_S)
         if not view.over:
             read.join(M.READ_S)
         if view.shot is None:
@@ -826,19 +831,19 @@ class Pilot:
             except Overtaken:
                 if not halted():
                     put_off = True
-                    shot = self._look(session)
+                    shot = self._look(session, fresh_menus=False)
                 continue
             new = listen() or bool(given and new)  # (an answer given before those words does not know them)
             if halted():
                 break
             if new and not session.dry_run and not (th.steps and put_off):
                 put_off = True                     # it did not know this yet: ask again, at most once before a step
-                shot = self._look(session)
+                shot = self._look(session, fresh_menus=False)
                 continue
             if not th.steps and th.finished and (failed or editing) and not doubted and not session.dry_run:
                 doubted = True
                 done.append(NOT_YET if editing else DOUBT)
-                shot = self._look(session)
+                shot = self._look(session, fresh_menus=False)
                 continue
             if not th.steps:
                 if th.finished or not th.ask or session.dry_run or asked >= MAX_ASKED:
@@ -972,8 +977,8 @@ class Pilot:
                     if step.get("do") == "put_back":
                         there = ": its earlier text is there again" + ("" if r.note == "undone" else ", though its look may differ")
                     if not (landed and more):      # (landed: it worked, only what it may have opened is waited for)
-                        start = 0.25 if more else 0.4 if landed or step.get("do") == "scroll" else 0.8            # (what scrolls does so at once)
-                        changed = self.display.settle(before, pid, start, 0.6 if more else 2.0, halted, self._stays(step, now)) or landed
+                        start = 0.18 if more else 0.30 if landed or step.get("do") == "scroll" else 0.65
+                        changed = self.display.settle(before, pid, start, 0.5 if more else 1.5, halted, self._stays(step, now)) or landed
                     after = self.display.sample(pid)
                     if step.get("do") == "scroll" and not step.get("at") and not self.display.differ(before, after) and not halted():
                         wheel = session.hands.wheel(session.front, str(step.get("way") or "down").lower())
@@ -1027,7 +1032,9 @@ class Pilot:
                 continue
             if sure and not halted() and not listen():
                 return "done", ""                  # what it said along with its last steps can only be that they are done
-            prior, shot = shot, self._look(session)
+            ran_dos = {s.get("do") for s in th.steps[:most]}
+            need_menus = not (ran_dos <= {"scroll", "hover", "type", "wait"})
+            prior, shot = shot, self._look(session, fresh_menus=need_menus)
         return "stopped", ""
 
     @staticmethod
@@ -1155,7 +1162,7 @@ class Pilot:
             first(step)
             return self._put_back(session)
         if do == "wait":
-            time.sleep(0.6)
+            time.sleep(0.4)
             return H.Result(H.DONE, "wait")
         if do in CLICK_STEPS or do in ("drag", "hover") or do == "scroll" and step.get("what") and step.get("aim"):
             shot = self._look(session, commands=False)

@@ -1199,6 +1199,14 @@ def test_a_typed_word_is_a_change_and_a_caret_or_the_clock_is_none():
         assert d.settle(empty, small=True) is changed and now[0] < most
 
 
+def test_encode_handles_strided_non_contiguous_quartz_buffer():
+    h, w, row = 400, 600, 600 * 4 + 32
+    px = np.zeros(h * row, dtype=np.uint8).reshape(h, row)[:, :w * 4].reshape(h, w, 4)
+    assert not px.flags.c_contiguous
+    made = PIC.encode(px)
+    assert made is not None and made[0].startswith(b"\xff\xd8") and made[1] == (w, h)
+
+
 def test_only_what_changes_a_text_or_a_tick_can_be_a_small_change(mac):
     p, area, line = Run(mac).s.pilot, ("AXTextArea", "", HERE), ("AXTextField", "", HERE)
     assert p._stays({"do": "type", "text": "a"}, area) and p._stays({"do": "press", "keys": "cmd-a"}, line) and p._stays({"do": "press", "keys": "opt-left"}, area)

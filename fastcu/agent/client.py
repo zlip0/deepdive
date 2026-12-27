@@ -40,15 +40,27 @@ class Client:
     WHY: dict = {}                                   # status -> what to say
     MOST, TIMEOUT_S = 1500, 20.0                     # of an answer without thinking
     MOST_THINKING, TIMEOUT_THINKING_S = 8000, 60.0
+    AGAIN_S = AGAIN_S                                # subclass (Fireworks) can retry sooner
+    WARM = 2                                         # keep 2 TLS connections ready for parallel quick + thinking / retries
 
     def __init__(self, key_fn, thinking: str = OFF, connect=_connect):
         """key_fn() -> the API key (read for every call: a new one counts at once)."""
         self.key_fn, self.thinking, self.connect = key_fn, thinking, connect
         self.plain = False                           # it does not take "answer in JSON" as a setting (the instructions ask for it too)
-        self.used: dict = {}                         # what the last answer took, for the log
+        self._last_used: dict = {}                   # fallback when read from another thread
+        self._tls = threading.local()                # per-thread usage so parallel quick + thinking never overwrite each other
         self.idle: list = []                         # open connections not in use
         self.lock = threading.Lock()
         self.session_id = uuid.uuid4().hex           # a random number: the host sends all with the same one to where its cache is
+
+    @property
+    def used(self) -> dict:
+        return getattr(self._tls, "used", self._last_used)
+
+    @used.setter
+    def used(self, value: dict) -> None:
+        self._tls.used = value
+        self._last_used = value
 
     def check(self) -> None:
         """Is the key good? A free request; ModelError when not."""
@@ -86,32 +98,50 @@ class Client:
             raise ModelError(f"{self.NAME}'s answer could not be read") from None
 
     def ask(self, body: dict, thinking: str) -> tuple[dict, int]:
-        """(the answer, which of the two requests it came from; 0 when one was enough)"""
+        """(the answer, which of the two requests it came from; 0 when one was enough).
+        Only sends a backup request after AGAIN_S if the first stream has not produced a token yet."""
         seconds = self.TIMEOUT_S if thinking == OFF else self.TIMEOUT_THINKING_S
         if thinking not in QUICK:
             return self.send("POST", "/chat/completions", body, seconds), 0
         came: queue.Queue = queue.Queue()
+        started = threading.Event()
 
         def start(which: int) -> None:
             def run():
                 try:
-                    came.put((which, self.send("POST", "/chat/completions", body, seconds), None))
+                    if which == 1:
+                        out = self._send_stream(body, seconds, started)
+                    else:
+                        out = self.send("POST", "/chat/completions", body, seconds)
+                    came.put((which, out, None))
                 except Exception as e:               # noqa: BLE001 - raised below, where the answer is waited for
                     came.put((which, None, e))
             threading.Thread(target=run, name="fastcu-ask", daemon=True).start()
         start(1)
         try:
-            _, out, error = came.get(timeout=AGAIN_S)
+            _, out, error = came.get(timeout=min(self.AGAIN_S, AGAIN_S))
             which = 0
         except queue.Empty:
-            start(2)
-            which, out, error = came.get()
-            if error is not None:                    # the other one may still answer; when neither does, the first says why
-                other = came.get()
-                which, out, error = other if other[2] is None or other[0] == 1 else (which, out, error)
+            if started.is_set():                     # already streaming tokens: don't pile a duplicate onto the worker
+                _, out, error = came.get()
+                which = 0
+            else:
+                start(2)
+                which, out, error = came.get()
+                if error is not None:                # the other one may still answer; when neither does, the first says why
+                    other = came.get()
+                    which, out, error = other if other[2] is None or other[0] == 1 else (which, out, error)
         if error is not None:
             raise error
         return out, which
+
+    def _send_stream(self, body: dict, timeout: float, started: threading.Event) -> dict:
+        """Call send() passing `started` when subclasses haven't overridden send() with a 4-arg signature."""
+        self._tls.started = started
+        try:
+            return self.send("POST", "/chat/completions", body, timeout)
+        finally:
+            self._tls.started = None
 
     def usage(self, out: dict, thinking: str) -> dict:
         """Tokens: sent, of them seen before; answered, of them thinking."""
@@ -131,9 +161,10 @@ class Client:
         return u
 
     def warm(self) -> None:
-        """Open a connection while the person is still speaking. Nothing is sent."""
+        """Open up to WARM connections while the person is still speaking. Nothing is sent."""
         with self.lock:
-            if self.idle or not self.key_fn():
+            need = self.WARM - len(self.idle)
+            if need <= 0 or not self.key_fn():
                 return
 
         def run():
@@ -144,8 +175,12 @@ class Client:
             except (OSError, http.client.HTTPException):
                 return                               # the request itself will say what is wrong
             with self.lock:
-                self.idle.append(conn)
-        threading.Thread(target=run, name="fastcu-warm", daemon=True).start()
+                if len(self.idle) < self.WARM:
+                    self.idle.append(conn)
+                else:
+                    conn.close()
+        for _ in range(need):
+            threading.Thread(target=run, name="fastcu-warm", daemon=True).start()
 
     def send(self, method: str, path: str, body: dict | None, timeout: float) -> dict:
         key = self.key_fn()
@@ -172,7 +207,7 @@ class Client:
                 status = r.status
                 ctype = (r.getheader("content-type") or "").lower() if hasattr(r, "getheader") else ""
                 if status == 200 and "text/event-stream" in ctype and hasattr(r, "readline"):
-                    got, reusable = _read_sse(r, t0, sent_at, self.NAME)
+                    got, reusable = _read_sse(r, t0, sent_at, self.NAME, getattr(self._tls, "started", None))
                 else:
                     raw = r.read()
                     try:
@@ -215,7 +250,7 @@ def _nodelay(conn) -> None:
             pass
 
 
-def _read_sse(r, t0: float, sent_at: float, name: str) -> tuple[dict, bool]:
+def _read_sse(r, t0: float, sent_at: float, name: str, started: threading.Event | None = None) -> tuple[dict, bool]:
     """Read an OpenAI-style SSE stream -> (Chat Completions dict with _timing, connection reusable)."""
     parts, usage, about, perf, ttft_ms, content_ms = [], None, None, None, None, None
     while True:
@@ -248,6 +283,8 @@ def _read_sse(r, t0: float, sent_at: float, name: str) -> tuple[dict, bool]:
             reason = delta.get("reasoning") or delta.get("reasoning_content") or ""
             if (text or reason) and ttft_ms is None:
                 ttft_ms = round((time.perf_counter() - t0) * 1000, 1)
+                if started is not None:
+                    started.set()
             if text:
                 if content_ms is None:
                     content_ms = round((time.perf_counter() - t0) * 1000, 1)
